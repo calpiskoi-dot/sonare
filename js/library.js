@@ -1,0 +1,332 @@
+// Library: import, persistence, derived indexes (albums, artists, genres, composers, tags).
+import { db } from './db.js';
+import { readTags, isAudioName } from './tags.js';
+import { demoTracks, demoAudio, demoCover } from './demo.js';
+
+const listeners = new Set();
+export const lib = {
+  tracks: new Map(),
+  albums: new Map(),
+  artists: new Map(),
+  genres: new Map(),
+  composers: new Map(),
+  tags: new Map(),
+  playlists: [],
+  roots: [],
+  version: 0,
+  on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+};
+function emit(type = 'change') { lib.version++; for (const fn of listeners) fn(type); }
+
+export const norm = (s) => (s || '').toString().trim().toLowerCase().normalize('NFC');
+const dirOf = (p) => p.split('/').slice(0, -1).join('/');
+
+export function albumKeyFor(t) {
+  const aa = norm(t.albumArtist);
+  return norm(t.album || '알 수 없는 앨범') + '|' + (aa || norm(dirOf(t.path || '')) || norm(t.artist));
+}
+
+export function splitArtists(s) {
+  if (!s) return [];
+  return s.split(/\s*(?:,|;|\s&\s|\sfeat\.?\s|\sft\.?\s|\sfeaturing\s|\s\/\s)\s*/i).map((x) => x.trim()).filter(Boolean);
+}
+
+// ---------- derive ----------
+function derive() {
+  const albums = new Map(), artists = new Map(), genres = new Map(), composers = new Map(), tags = new Map();
+  const getArtist = (name) => {
+    const k = norm(name);
+    if (!artists.has(k)) artists.set(k, { key: k, name, albums: new Set(), tracks: [] });
+    return artists.get(k);
+  };
+  for (const t of lib.tracks.values()) {
+    let a = albums.get(t.albumKey);
+    if (!a) {
+      a = { key: t.albumKey, title: t.album || '알 수 없는 앨범', albumArtist: t.albumArtist, tracks: [], year: t.year, genres: new Set(),
+        addedAt: t.addedAt, lastPlayed: 0, plays: 0, fav: false, tags: new Set(), artistSet: new Set(), lossless: true, maxRate: 0, maxBits: 0, codecs: new Set(), duration: 0 };
+      albums.set(t.albumKey, a);
+    }
+    a.tracks.push(t);
+    if (t.year && (!a.year || t.year < a.year)) a.year = t.year;
+    t.genres?.forEach((g) => a.genres.add(g));
+    a.addedAt = Math.max(a.addedAt || 0, t.addedAt || 0);
+    a.lastPlayed = Math.max(a.lastPlayed, t.lastPlayed || 0);
+    a.plays += t.plays || 0;
+    a.artistSet.add(t.artist || '알 수 없는 아티스트');
+    a.lossless = a.lossless && !!t.lossless;
+    a.maxRate = Math.max(a.maxRate, t.sampleRate || 0);
+    a.maxBits = Math.max(a.maxBits, t.bitDepth || 0);
+    a.codecs.add(t.codec);
+    a.duration += t.duration || 0;
+    if (!a.albumArtist && t.albumArtist) a.albumArtist = t.albumArtist;
+
+    for (const name of splitArtists(t.artist)) getArtist(name).tracks.push(t);
+    for (const g of t.genres || []) {
+      if (!genres.has(norm(g))) genres.set(norm(g), { key: norm(g), name: g, albums: new Set(), tracks: [] });
+      const ge = genres.get(norm(g)); ge.tracks.push(t);
+    }
+    for (const c of splitArtists(t.composer)) {
+      if (!composers.has(norm(c))) composers.set(norm(c), { key: norm(c), name: c, tracks: [] });
+      composers.get(norm(c)).tracks.push(t);
+    }
+    for (const tg of t.tags || []) {
+      if (!tags.has(norm(tg))) tags.set(norm(tg), { key: norm(tg), name: tg, albums: new Set(), tracks: [] });
+      tags.get(norm(tg)).tracks.push(t);
+    }
+  }
+  for (const a of albums.values()) {
+    a.tracks.sort((x, y) => (x.discNo || 1) - (y.discNo || 1) || (x.trackNo || 999) - (y.trackNo || 999) || (x.title || '').localeCompare(y.title || ''));
+    if (!a.albumArtist) a.albumArtist = a.artistSet.size > 1 ? '여러 아티스트' : [...a.artistSet][0];
+    a.discs = new Set(a.tracks.map((t) => t.discNo || 1)).size;
+    a.genres = [...a.genres];
+    a.fav = a.tracks.every((t) => t.albumFav) || a.tracks.some((t) => t.albumFav);
+    a.tags = [...new Set(a.tracks.flatMap((t) => t.albumTags || []))];
+    for (const tg of a.tags) {
+      if (!tags.has(norm(tg))) tags.set(norm(tg), { key: norm(tg), name: tg, albums: new Set(), tracks: [] });
+      tags.get(norm(tg)).albums.add(a.key);
+    }
+    const hires = a.maxRate > 48000 || a.maxBits > 16;
+    a.quality = !a.lossless ? 'lossy' : hires ? 'hires' : 'cd';
+    for (const name of splitArtists(a.albumArtist)) getArtist(name).albums.add(a.key);
+    for (const t of a.tracks) {
+      for (const name of splitArtists(t.artist)) getArtist(name).albums.add(a.key);
+      for (const g of t.genres || []) genres.get(norm(g))?.albums.add(a.key);
+    }
+  }
+  for (const ar of artists.values()) {
+    ar.plays = ar.tracks.reduce((s, t) => s + (t.plays || 0), 0);
+    ar.fav = !!lib.artistFavs?.has(ar.key);
+  }
+  Object.assign(lib, { albums, artists, genres, composers, tags });
+}
+
+// ---------- load / save ----------
+export async function loadLibrary() {
+  const [tracks, roots, playlists, artistFavs] = await Promise.all([
+    db.getAll('tracks'), db.getAll('roots'), db.getAll('playlists'), db.get('kv', 'artistFavs'),
+  ]);
+  lib.tracks = new Map(tracks.map((t) => [t.id, t]));
+  lib.roots = roots;
+  lib.playlists = playlists.sort((a, b) => a.created - b.created);
+  lib.artistFavs = new Set(artistFavs || []);
+  derive();
+  emit('load');
+}
+
+let saveTimer = null;
+const dirty = new Set();
+export function saveTrack(t) {
+  dirty.add(t.id);
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    const items = [...dirty].map((id) => lib.tracks.get(id)).filter(Boolean);
+    dirty.clear();
+    await db.putMany('tracks', items);
+  }, 300);
+}
+export function updateTracks(tracks, fn) {
+  for (const t of tracks) { fn(t); saveTrack(t); }
+  derive();
+  emit('meta');
+}
+export async function toggleArtistFav(key) {
+  if (lib.artistFavs.has(key)) lib.artistFavs.delete(key); else lib.artistFavs.add(key);
+  await db.put('kv', [...lib.artistFavs], 'artistFavs');
+  derive(); emit('meta');
+}
+
+// ---------- art ----------
+const artCache = new Map();
+export async function artUrl(albumKey) {
+  if (!albumKey) return null;
+  if (artCache.has(albumKey)) return artCache.get(albumKey);
+  const p = db.get('art', albumKey).then((b) => (b ? URL.createObjectURL(b) : null));
+  artCache.set(albumKey, p);
+  return p;
+}
+async function saveArt(albumKey, blob) {
+  await db.put('art', blob, albumKey);
+  artCache.delete(albumKey);
+}
+
+// ---------- import ----------
+export const canPickDirectory = typeof window !== 'undefined' && 'showDirectoryPicker' in window;
+
+async function* walk(dir, prefix = '') {
+  for await (const [name, h] of dir.entries()) {
+    if (name.startsWith('.')) continue;
+    if (h.kind === 'directory') yield* walk(h, prefix + name + '/');
+    else yield { path: prefix + name, handle: h };
+  }
+}
+
+const COVER_NAMES = /^(cover|folder|front|album|albumart|artwork)[^/]*\.(jpe?g|png|webp)$/i;
+
+async function ingest(entries, rootId, progress) {
+  // entries: [{path, getFile: async () => File, copyBlob: bool}]
+  const existing = new Map([...lib.tracks.values()].filter((t) => t.root === rootId).map((t) => [t.path, t]));
+  const covers = new Map(); // dir -> getFile
+  const audio = [];
+  for (const e of entries) {
+    const name = e.path.split('/').pop();
+    if (COVER_NAMES.test(name)) { if (!covers.has(dirOf(e.path))) covers.set(dirOf(e.path), e.getFile); }
+    else if (isAudioName(name)) audio.push(e);
+  }
+  const seen = new Set();
+  const batch = [];
+  const artDone = new Set();
+  let i = 0;
+  const now = Date.now();
+  for (const e of audio) {
+    i++;
+    seen.add(e.path);
+    progress?.(i, audio.length, e.path);
+    try {
+      const file = await e.getFile();
+      const old = existing.get(e.path);
+      if (old && old.size === file.size && old.mtime === file.lastModified) continue;
+      const m = await readTags(file, e.path);
+      const id = rootId + ':' + e.path;
+      const t = {
+        ...(old || {}),
+        id, root: rootId, path: e.path, size: file.size, mtime: file.lastModified,
+        title: m.title, artist: m.artist || '알 수 없는 아티스트', albumArtist: m.albumArtist || '', album: m.album || '알 수 없는 앨범',
+        trackNo: m.trackNo || null, discNo: m.discNo || null, year: m.year || null, genres: m.genres || [], composer: m.composer || '',
+        duration: m.duration || 0, codec: m.codec, sampleRate: m.sampleRate || null, bitDepth: m.bitDepth || null,
+        channels: m.channels || null, bitrate: m.bitrate || null, lossless: !!m.lossless, rgTrack: m.rgTrack ?? null, rgAlbum: m.rgAlbum ?? null,
+        addedAt: old?.addedAt || now, plays: old?.plays || 0, lastPlayed: old?.lastPlayed || 0, fav: old?.fav || false,
+        tags: old?.tags || [], albumTags: old?.albumTags || [], albumFav: old?.albumFav || false,
+      };
+      t.albumKey = albumKeyFor(t);
+      if (!artDone.has(t.albumKey)) {
+        let blob = null;
+        if (m.picture?.data?.length) blob = new Blob([m.picture.data], { type: m.picture.mime });
+        else if (covers.has(dirOf(e.path))) blob = await covers.get(dirOf(e.path))();
+        if (blob) { await saveArt(t.albumKey, blob); artDone.add(t.albumKey); }
+      }
+      if (e.copyBlob) await db.put('blobs', file, id);
+      lib.tracks.set(id, t);
+      batch.push(t);
+      if (batch.length >= 50) { await db.putMany('tracks', batch.splice(0)); }
+    } catch (err) { console.warn('import failed', e.path, err); }
+  }
+  if (batch.length) await db.putMany('tracks', batch);
+  return { seen, existing, count: audio.length };
+}
+
+export async function addDirectory(progress) {
+  const handle = await window.showDirectoryPicker({ id: 'music', mode: 'read' });
+  const id = 'r' + Date.now().toString(36);
+  const root = { id, name: handle.name, handle, kind: 'handle', added: Date.now() };
+  await db.put('roots', root);
+  lib.roots.push(root);
+  await scanRoot(root, progress);
+}
+
+export async function ensurePermission(root, ask = true) {
+  if (root.kind !== 'handle') return true;
+  const opts = { mode: 'read' };
+  if ((await root.handle.queryPermission?.(opts)) === 'granted') return true;
+  if (!ask) return false;
+  return (await root.handle.requestPermission?.(opts)) === 'granted';
+}
+
+export async function scanRoot(root, progress) {
+  if (!(await ensurePermission(root))) throw new Error('폴더 접근 권한이 없습니다');
+  progress?.(0, 0, '파일 목록을 읽는 중…');
+  const entries = [];
+  for await (const e of walk(root.handle)) entries.push({ path: e.path, getFile: () => e.handle.getFile() });
+  const { seen, existing } = await ingest(entries, root.id, progress);
+  const gone = [...existing.keys()].filter((p) => !seen.has(p)).map((p) => existing.get(p).id);
+  if (gone.length) { await db.delMany('tracks', gone); gone.forEach((g) => lib.tracks.delete(g)); }
+  derive(); emit('import');
+}
+
+// Fallback (Safari, iOS, Firefox): copy chosen files into IndexedDB so they survive reloads.
+export async function addFiles(fileList, progress) {
+  const files = [...fileList];
+  let root = lib.roots.find((r) => r.kind === 'copied');
+  if (!root) {
+    root = { id: 'copied', name: '앱에 저장된 파일', kind: 'copied', added: Date.now() };
+    await db.put('roots', root); lib.roots.push(root);
+  }
+  const entries = files.map((f) => ({
+    path: f.webkitRelativePath || f.name,
+    getFile: async () => f,
+    copyBlob: true,
+  }));
+  await ingest(entries, root.id, progress);
+  derive(); emit('import');
+}
+
+export async function removeRoot(rootId) {
+  const ids = [...lib.tracks.values()].filter((t) => t.root === rootId).map((t) => t.id);
+  await db.delMany('tracks', ids);
+  await db.delMany('blobs', ids);
+  ids.forEach((id) => lib.tracks.delete(id));
+  await db.del('roots', rootId);
+  lib.roots = lib.roots.filter((r) => r.id !== rootId);
+  derive(); emit('import');
+}
+
+export async function clearAll() {
+  for (const s of ['tracks', 'art', 'blobs', 'roots', 'playlists', 'kv']) await db.clear(s);
+  lib.tracks.clear(); lib.roots = []; lib.playlists = []; lib.artistFavs = new Set();
+  artCache.clear();
+  derive(); emit('import');
+}
+
+export async function addDemo() {
+  const root = { id: 'demo', name: '데모 라이브러리', kind: 'demo', added: Date.now() };
+  await db.put('roots', root); lib.roots = lib.roots.filter((r) => r.id !== 'demo').concat(root);
+  const tracks = demoTracks();
+  for (const t of tracks) t.albumKey = albumKeyFor(t);
+  const albums = new Map(tracks.map((t) => [t.albumKey, t]));
+  for (const [key, t] of albums) await saveArt(key, await demoCover(t.coverSeed, t.album, t.albumArtist || t.artist));
+  await db.putMany('tracks', tracks);
+  for (const t of tracks) lib.tracks.set(t.id, t);
+  derive(); emit('import');
+}
+
+// ---------- file access for playback ----------
+export async function getTrackFile(t) {
+  const root = lib.roots.find((r) => r.id === t.root);
+  if (!root) throw new Error('라이브러리 폴더를 찾을 수 없습니다');
+  if (root.kind === 'demo') return demoAudio(t);
+  if (root.kind === 'copied') {
+    const b = await db.get('blobs', t.id);
+    if (!b) throw new Error('파일이 저장되어 있지 않습니다');
+    return b;
+  }
+  if (!(await ensurePermission(root))) throw new Error('폴더 접근 권한이 필요합니다');
+  let h = root.handle;
+  const parts = t.path.split('/');
+  for (const p of parts.slice(0, -1)) h = await h.getDirectoryHandle(p);
+  return (await h.getFileHandle(parts.at(-1))).getFile();
+}
+
+// ---------- playlists ----------
+export async function createPlaylist(name, trackIds = []) {
+  const p = { id: 'p' + Date.now().toString(36), name, tracks: trackIds, created: Date.now() };
+  lib.playlists.push(p);
+  await db.put('playlists', p);
+  emit('playlists');
+  return p;
+}
+export async function savePlaylist(p) { await db.put('playlists', p); emit('playlists'); }
+export async function deletePlaylist(id) {
+  lib.playlists = lib.playlists.filter((p) => p.id !== id);
+  await db.del('playlists', id); emit('playlists');
+}
+
+// ---------- history ----------
+export function markPlayed(t) {
+  t.plays = (t.plays || 0) + 1;
+  t.lastPlayed = Date.now();
+  saveTrack(t);
+  const a = lib.albums.get(t.albumKey);
+  if (a) { a.lastPlayed = t.lastPlayed; a.plays++; }
+  emit('played');
+}
+
+export { derive };

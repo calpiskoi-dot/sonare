@@ -1,0 +1,35 @@
+# Sonare
+
+내 음악 라이브러리를 위한 미니멀 뮤직 플레이어 (웹앱 / PWA). 빌드 과정 없이 정적 파일만으로 동작합니다.
+
+## 실행
+
+정적 서버로 이 폴더를 열면 됩니다. 폴더 연결과 앱 설치는 HTTPS(또는 localhost)에서만 동작합니다.
+
+```
+npx serve .          # 또는 python3 -m http.server 8080
+```
+
+## 설치
+
+- Windows 11 / macOS: Chrome·Edge 주소창의 설치 아이콘 → 독립 앱으로 실행
+- macOS Safari: 파일 → Dock에 추가
+- iPhone: Safari 공유 → 홈 화면에 추가
+
+## 구조
+
+| 파일 | 역할 |
+| --- | --- |
+| `js/tags.js` | FLAC, MP3(ID3v2), M4A/ALAC, WAV, AIFF, OGG/Opus 태그·앨범아트·포맷 읽기. EUC-KR 태그 자동 인식 |
+| `js/library.js` | 가져오기(폴더 연결 / 파일 복사), IndexedDB 저장, 앨범·아티스트·장르·작곡가·태그 인덱스, 플레이리스트 |
+| `js/player.js` | 재생 엔진: 대기열, 근접 갭리스 프리로드, 셔플/반복, 라디오, EQ·ReplayGain(Web Audio), 시그널 패스, 출력 장치, 잠금화면 제어 |
+| `js/app.js` | 화면: 홈, 앨범, 아티스트, 트랙, 장르, 작곡가, 태그, 플레이리스트, 즐겨찾기, 기록, 검색, 설정, Now Playing, 대기열 |
+| `js/demo.js` | 데모 라이브러리(생성한 커버와 합성 오디오) |
+| `sw.js`, `manifest.webmanifest` | 오프라인 캐시와 앱 설치 정보 |
+
+## 플랫폼별 메모
+
+- 폴더 연결(파일을 복사하지 않고 원래 위치에서 재생)은 Chrome·Edge(Windows, macOS)에서 지원됩니다. 다른 브라우저는 선택한 파일을 앱 저장공간(IndexedDB)에 복사합니다.
+- iPhone에서는 DSP 엔진(EQ)을 기본으로 꺼 둡니다. 켜면 화면이 잠겼을 때 재생이 멈출 수 있습니다.
+- ALAC은 Safari에서만, Opus/Vorbis는 Chrome·Edge·최신 Safari에서 재생됩니다.
+- 네이티브 앱(exe/dmg/App Store)이 필요하면 같은 코드를 Tauri로 감쌀 수 있습니다.
