@@ -81,6 +81,15 @@ function applyVorbis(meta, map) {
   meta.year = parseNum(g('DATE') || g('YEAR') || g('ORIGINALDATE')) || meta.year;
   if (map.GENRE) meta.genres = splitGenres(map.GENRE.join(';'));
   meta.composer = (map.COMPOSER || []).join(', ') || meta.composer;
+  const lyr = g('LYRICS') || g('UNSYNCEDLYRICS') || g('SYNCEDLYRICS') || g('UNSYNCED LYRICS');
+  if (lyr) meta.lyrics = lyr;
+  const credits = [];
+  for (const p of map.PERFORMER || []) {
+    const m = p.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+    credits.push(m ? { role: m[2], name: m[1] } : { role: '연주', name: p });
+  }
+  for (const [k, role] of [['LYRICIST', '작사'], ['ARRANGER', '편곡'], ['CONDUCTOR', '지휘'], ['PRODUCER', '프로듀서'], ['ENSEMBLE', '앙상블'], ['ORCHESTRA', '오케스트라']]) for (const n of map[k] || []) credits.push({ role, name: n });
+  if (credits.length) meta.credits = credits;
   meta.rgTrack = parseGain(g('REPLAYGAIN_TRACK_GAIN')) ?? meta.rgTrack;
   meta.rgAlbum = parseGain(g('REPLAYGAIN_ALBUM_GAIN')) ?? meta.rgAlbum;
 }
@@ -233,6 +242,16 @@ function parseId3(b, meta) {
         const desc = decodeText(fd.subarray(1, t), enc).toUpperCase();
         const val = decodeText(fd.subarray(t + (enc === 1 || enc === 2 ? 2 : 1)), enc).replace(/\u0000/g, '');
         map['TXXX:' + desc] = [val];
+      } else if (id === 'USLT' || id === 'ULT') {
+        const enc = fd[0];
+        const t = findTerm(fd, 4, enc);
+        const text = decodeText(fd.subarray(t + (enc === 1 || enc === 2 ? 2 : 1)), enc).replace(/\u0000+$/, '');
+        if (text && (!meta.lyrics || text.length > meta.lyrics.length)) meta.lyrics = text;
+      } else if (id === 'TMCL' || id === 'TIPL' || id === 'IPLS' || id === 'IPL') {
+        const parts = textFrame(fd);
+        const credits = meta.credits || [];
+        for (let i = 0; i + 1 < parts.length; i += 2) credits.push({ role: parts[i], name: parts[i + 1] });
+        meta.credits = credits;
       } else if (id[0] === 'T') {
         map[id] = textFrame(fd);
       }
@@ -249,6 +268,7 @@ function parseId3(b, meta) {
   meta.year = parseNum(one('TDRC', 'TYER', 'TYE', 'TDOR', 'TORY')) || meta.year;
   const gen = g('TCON', 'TCO'); if (gen) meta.genres = splitGenres(gen.join(';'));
   const comp = g('TCOM', 'TCM'); if (comp) meta.composer = comp.join(', ');
+  const lyricist = one('TEXT', 'TXT'); if (lyricist) (meta.credits = meta.credits || []).push({ role: '작사', name: lyricist });
   const tlen = parseNum(one('TLEN', 'TLE')); if (tlen) meta.duration = tlen / 1000;
   const rg = one('TXXX:REPLAYGAIN_TRACK_GAIN'); if (rg) meta.rgTrack = parseGain(rg);
   const rga = one('TXXX:REPLAYGAIN_ALBUM_GAIN'); if (rga) meta.rgAlbum = parseGain(rga);
@@ -389,6 +409,7 @@ async function parseMp4(file, meta) {
   meta.composer = map[C + 'wrt'] || meta.composer;
   if (map['----:REPLAYGAIN_TRACK_GAIN']) meta.rgTrack = parseGain(map['----:REPLAYGAIN_TRACK_GAIN']);
   if (map['----:REPLAYGAIN_ALBUM_GAIN']) meta.rgAlbum = parseGain(map['----:REPLAYGAIN_ALBUM_GAIN']);
+  if (map[C + 'lyr']) meta.lyrics = map[C + 'lyr'];
   if (map.covr) meta.picture = { type: 3, ...map.covr };
   if (meta.duration) meta.bitrate = Math.round((file.size * 8) / meta.duration / 1000);
 }

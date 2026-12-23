@@ -250,7 +250,12 @@ export async function addFiles(fileList, progress) {
     root = { id: 'copied', name: '앱에 저장된 파일', kind: 'copied', added: Date.now() };
     await db.put('roots', root); lib.roots.push(root);
   }
-  const entries = files.map((f) => ({
+  // keep sidecar lyrics (.lrc) so they can be found later
+  for (const f of files.filter((x) => /\.lrc$/i.test(x.name))) {
+    const p = (f.webkitRelativePath || f.name).replace(/\.[^.]+$/, '');
+    try { await db.put('kv', await f.text(), `lrc:${root.id}:${p}`); } catch { /* ignore */ }
+  }
+  const entries = files.filter((x) => !/\.lrc$/i.test(x.name)).map((f) => ({
     path: f.webkitRelativePath || f.name,
     getFile: async () => f,
     copyBlob: true,
@@ -303,6 +308,26 @@ export async function getTrackFile(t) {
   const parts = t.path.split('/');
   for (const p of parts.slice(0, -1)) h = await h.getDirectoryHandle(p);
   return (await h.getFileHandle(parts.at(-1))).getFile();
+}
+
+// Text file next to the track with the same base name (e.g. song.lrc)
+export async function getSiblingText(t, exts) {
+  const root = lib.roots.find((r) => r.id === t.root);
+  if (!root) return null;
+  const base = t.path.replace(/\.[^.]+$/, '');
+  if (root.kind === 'copied') {
+    for (const ext of exts) if (ext === 'lrc') { const v = await db.get('kv', `lrc:${root.id}:${base}`); if (v) return v; }
+    return null;
+  }
+  if (root.kind !== 'handle' || !(await ensurePermission(root, false))) return null;
+  let h = root.handle;
+  const parts = t.path.split('/');
+  try { for (const p of parts.slice(0, -1)) h = await h.getDirectoryHandle(p); } catch { return null; }
+  const name = parts.at(-1).replace(/\.[^.]+$/, '');
+  for (const ext of exts) {
+    try { return await (await (await h.getFileHandle(`${name}.${ext}`)).getFile()).text(); } catch { /* try next */ }
+  }
+  return null;
 }
 
 // ---------- playlists ----------

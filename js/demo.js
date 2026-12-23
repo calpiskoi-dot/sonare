@@ -16,6 +16,14 @@ const ALBUMS = [
     titles: ['한강', '불빛', '늦은 버스', '창가에서', '다시 아침'] },
 ];
 const DUR = 30;
+// Original sample lyrics for the demo album '도시의 밤' (synced, 30-second tracks)
+const DEMO_LYRICS = [
+  ['강물 위로 번지는 불빛', '오늘도 우린 말이 없지만', '바람이 대신 노래해', '천천히, 아주 천천히', '이 밤이 끝나지 않게', ''],
+  ['창문마다 켜진 작은 별', '누군가의 하루가 저물어', '나는 그 빛을 세어 봐', '하나, 둘, 너의 이름', '불빛 속에 숨겨 둘게', ''],
+  ['마지막 버스를 기다려', '졸린 눈으로 본 거리', '흔들리는 창에 기대', '집으로 가는 길이 좋아', '네가 생각나서 좋아', ''],
+  ['창가에 앉아 비를 봐', '흐려진 유리 너머로', '지나간 계절이 보여', '조금 더 머물러 줄래', '이 노래가 끝날 때까지', ''],
+  ['다시 아침이 오면', '어젯밤 얘기는 잊어도 돼', '햇살이 문을 두드려', '우린 또 걸어갈 거야', '도시의 밤을 지나서', ''],
+];
 
 export function demoTracks() {
   const out = [];
@@ -29,6 +37,7 @@ export function demoTracks() {
         channels: 2, bitrate: Math.round((a.rate * a.bits * 2) / 1000), lossless: true, rgTrack: -2 - ((i * 7) % 5) / 2, rgAlbum: -3,
         addedAt: now - ai * 86400000 * 3 - i * 1000, plays: 0, lastPlayed: 0, fav: false, tags: [], albumTags: [], albumFav: false,
         coverSeed: a.seed, demoKey: a.key + (i % 3) * 2, demoSeed: a.seed * 10 + i,
+        demoLyrics: ai === 5 ? DEMO_LYRICS[i].map((l, k) => `[00:${String(2 + k * 5).padStart(2, '0')}.00]${l}`).join('\n') : null,
       });
     });
   });

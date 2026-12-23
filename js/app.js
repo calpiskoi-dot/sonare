@@ -8,6 +8,7 @@ import {
   setShuffle, cycleRepeat, setRadio, removeFromQueue, moveInQueue, clearQueue, signalPath, QUALITY, setDsp, EQ_FREQS, EQ_PRESETS,
   refreshOutputs, outputs, setOutput, canSelectOutput, outputLabel, isIOS, getAnalyser, graphActive,
 } from './player.js';
+import { renderPanel, updateLive, TABS, lyricsSettings } from './insights.js';
 
 // ---------- helpers ----------
 const $ = (s, r = document) => r.querySelector(s);
@@ -195,6 +196,7 @@ function trackMenu(anchor, id) {
     '-',
     { icon: 'album', label: '앨범으로 이동', fn: () => go(`/album/${enc(t.albumKey)}`) },
     { icon: 'artist', label: '아티스트로 이동', fn: () => go(`/artist/${enc(norm(splitArtists(t.artist)[0]))}`) },
+    { icon: 'track', label: '가사·코드·분석', fn: () => openInsights(id, 'chords') },
     { icon: 'info', label: '파일 정보', fn: () => showInfo(t) },
   ]);
 }
@@ -567,6 +569,7 @@ views.settings = () => {
     <div class="set-group">
       <div class="set-row"><div class="sr-text"><div class="sr-title">출력 장치</div><div class="sr-desc">${canSelectOutput ? '이 앱의 소리만 다른 장치로 보낼 수 있습니다.' : '이 브라우저에서는 시스템 설정의 출력 장치를 사용합니다.'}</div></div>
       ${canSelectOutput ? `<button class="btn" data-act="zone-menu" data-keep-pop>${icon('speaker')}${esc(outputLabel())}</button>` : ''}</div>
+      <div class="set-row"><div class="sr-text"><div class="sr-title">온라인 가사 검색</div><div class="sr-desc">파일과 .lrc에서 가사를 못 찾으면 LRCLIB(무료 가사 데이터베이스)에서 곡 제목·아티스트로 찾아봅니다. 음악 파일은 전송되지 않아요.</div></div>${sw(lyricsSettings.online, 'lyrics-online')}</div>
       <div class="set-row"><div class="sr-text"><div class="sr-title">라디오</div><div class="sr-desc">대기열이 끝나면 라이브러리에서 비슷한 곡을 골라 계속 재생합니다.</div></div>${sw(player.radio, 'radio-toggle')}</div>
     </div>
 
@@ -585,7 +588,7 @@ views.settings = () => {
 
     <div class="section-title">단축키</div>
     <div class="set-group"><div class="set-row"><div class="sr-desc" style="line-height:2.1">
-      <span class="kbd">Space</span> 재생/일시정지 · <span class="kbd">←</span> <span class="kbd">→</span> 10초 이동 · <span class="kbd">Shift</span>+<span class="kbd">←</span>/<span class="kbd">→</span> 이전/다음 곡 · <span class="kbd">↑</span> <span class="kbd">↓</span> 볼륨 · <span class="kbd">/</span> 검색 · <span class="kbd">F</span> 지금 재생 화면 · <span class="kbd">Q</span> 대기열 · <span class="kbd">Esc</span> 닫기</div></div></div>
+      <span class="kbd">Space</span> 재생/일시정지 · <span class="kbd">←</span> <span class="kbd">→</span> 10초 이동 · <span class="kbd">Shift</span>+<span class="kbd">←</span>/<span class="kbd">→</span> 이전/다음 곡 · <span class="kbd">↑</span> <span class="kbd">↓</span> 볼륨 · <span class="kbd">/</span> 검색 · <span class="kbd">F</span> 지금 재생 화면 · <span class="kbd">Q</span> 대기열 · <span class="kbd">L</span> 가사 · <span class="kbd">C</span> 코드 · <span class="kbd">Esc</span> 닫기</div></div></div>
 
     <div class="section-title">저장공간</div>
     <div class="set-group"><div class="set-row"><div class="sr-text"><div class="sr-desc" data-storage>계산 중…</div></div><button class="btn danger" data-act="clear-all">${icon('trash')}라이브러리 초기화</button></div></div>
@@ -729,6 +732,7 @@ function updateTime() {
   $('#pFill').style.width = pct + '%';
   $('#pKnob').style.left = pct + '%';
   $('#miniFill').style.width = pct + '%';
+  if (npOpen && npTab !== 'info') updateLive($('#npPanel'), npTab, c);
   if (npOpen) {
     $('#npCur').textContent = fmtTime(c);
     $('#npDur').textContent = fmtTime(d);
@@ -792,35 +796,70 @@ document.addEventListener('dragend', () => { dragFrom = -1; $$('.dragging,.drop-
 
 // ---------- now playing overlay ----------
 let npOpen = false;
-function renderNP() {
+let npTab = 'info', npBuiltFor = null;
+function renderNP(force = false) {
   const np = $('#nowplaying');
   np.classList.toggle('open', npOpen);
-  if (!npOpen) return;
+  if (!npOpen) { npBuiltFor = null; return; }
   const t = player.current;
+  if (!force && npBuiltFor === (t?.id || '') && np.firstChild) { patchNP(); return; }
+  npBuiltFor = t?.id || '';
   const nxt = lib.tracks.get(player.queue[player.index + 1]);
   const sp = signalPath();
+  const panel = t && npTab !== 'info';
   np.innerHTML = `<div class="np-bg" id="npBg"></div><canvas class="viz" id="viz"></canvas>
     <div class="np-top"><button class="iconbtn" data-act="close-np" aria-label="닫기">${icon('down')}</button><span style="flex:1"></span>
       <button class="iconbtn" data-act="queue" aria-label="대기열">${icon('queue')}</button>${t ? `<button class="iconbtn" data-act="track-menu" data-id="${esc(t.id)}" aria-label="더 보기">${icon('more')}</button>` : ''}</div>
-    <div class="np-body"><div class="np-cover" id="npCover"></div>
+    <div class="np-body ${panel ? 'panel' : ''}"><div class="np-cover" id="npCover"></div>
       <div class="np-info">${t ? `<h1 class="np-title">${esc(t.title)}</h1>
         <div class="np-artist">${splitArtists(t.artist).map((n) => `<span class="link" data-act="nav-np" data-href="/artist/${enc(norm(n))}">${esc(n)}</span>`).join(', ')}</div>
         <div class="np-album"><span class="link" data-act="nav-np" data-href="/album/${enc(t.albumKey)}">${esc(t.album)}</span>${t.year ? ` · ${t.year}` : ''}</div>
+        <div class="np-tabs" role="tablist">${TABS.map((x) => `<button role="tab" class="${npTab === x.id ? 'on' : ''}" data-act="np-tab" data-tab="${x.id}">${x.label}</button>`).join('')}</div>
         <div class="np-format" data-act="signal-path" data-keep-pop><i class="sp-dot" style="background:${sp ? QUALITY[sp.overall].color : ''}"></i>${esc(fmtTrackFormat(t))} · ${sp ? QUALITY[sp.overall].label : ''}</div>
-        ${nxt ? `<div class="np-next">다음 곡 <b>${esc(nxt.title)}</b> · ${esc(nxt.artist)}</div>` : ''}` : '<h1 class="np-title">재생 중인 곡 없음</h1>'}</div></div>
+        ${nxt ? `<div class="np-next">다음 곡 <b>${esc(nxt.title)}</b> · ${esc(nxt.artist)}</div>` : ''}
+        ${panel ? '<div class="np-panel scroll" id="npPanel"></div>' : ''}` : '<h1 class="np-title">재생 중인 곡 없음</h1>'}</div></div>
     <div class="np-bottom"><div class="progress"><span id="npCur">0:00</span><div class="bar" id="npBar"><div class="track"><div class="fill" id="npFill"></div></div><div class="knob" id="npKnob"></div></div><span id="npDur">0:00</span></div>
       <div class="np-controls">
-        <button class="iconbtn ${player.shuffle ? 'on' : ''}" data-act="shuffle" aria-label="셔플">${icon('shuffle')}</button>
+        <button class="iconbtn" data-act="shuffle" id="npShuffle" aria-label="셔플">${icon('shuffle')}</button>
         <button class="iconbtn" data-act="prev" aria-label="이전">${icon('prev')}</button>
-        <button class="playbtn" data-act="toggle" aria-label="재생">${icon(player.playing ? 'pause' : 'play')}</button>
+        <button class="playbtn" data-act="toggle" id="npPlay" aria-label="재생">${icon('play')}</button>
         <button class="iconbtn" data-act="next" aria-label="다음">${icon('next')}</button>
-        <button class="iconbtn ${player.repeat !== 'off' ? 'on' : ''}" data-act="repeat" aria-label="반복">${icon(player.repeat === 'one' ? 'repeatOne' : 'repeat')}</button>
-        ${t ? `<button class="iconbtn fav-btn ${t.fav ? 'on' : ''}" data-act="fav-track" data-id="${esc(t.id)}" aria-label="즐겨찾기">${icon(t.fav ? 'heartFill' : 'heart')}</button>` : ''}
+        <button class="iconbtn" data-act="repeat" id="npRepeat" aria-label="반복">${icon('repeat')}</button>
+        ${t ? `<button class="iconbtn fav-btn" id="npFav" data-act="fav-track" data-id="${esc(t.id)}" aria-label="즐겨찾기">${icon('heart')}</button>` : ''}
       </div></div>`;
   bindSeek($('#npBar'));
   if (t) artUrl(t.albumKey).then((u) => { if (u) { $('#npCover').innerHTML = `<img src="${u}" alt="">`; $('#npBg').style.backgroundImage = `url("${u}")`; } });
+  if (panel) renderPanel(npTab, $('#npPanel'), t, { live: true, time: () => player.time, seek });
+  patchNP();
   updateTime();
   startViz();
+}
+function patchNP() {
+  const t = player.current;
+  const set = (id, on, ic) => { const b = $('#' + id); if (!b) return; b.classList.toggle('on', on); if (ic) b.innerHTML = icon(ic); };
+  set('npShuffle', player.shuffle);
+  set('npRepeat', player.repeat !== 'off', player.repeat === 'one' ? 'repeatOne' : 'repeat');
+  set('npFav', !!t?.fav, t?.fav ? 'heartFill' : 'heart');
+  const pb = $('#npPlay'); if (pb) pb.innerHTML = icon(player.playing ? 'pause' : 'play');
+}
+function openInsights(id, tab = 'chords') {
+  const t = lib.tracks.get(id);
+  if (!t) return;
+  if (player.current?.id === id) { npTab = tab; npOpen = true; renderNP(true); return; }
+  const m = $('#modal');
+  m.innerHTML = `<div class="dialog ins-dialog"><div class="ins-head"><div><h3>${esc(t.title)}</h3><div class="muted">${esc(t.artist)} · ${esc(t.album)}</div></div><button class="iconbtn" data-x aria-label="닫기">${icon('close')}</button></div>
+    <div class="np-tabs light">${TABS.filter((x) => x.id !== 'info').map((x) => `<button class="${x.id === tab ? 'on' : ''}" data-tab="${x.id}">${x.label}</button>`).join('')}</div>
+    <div class="ins-body scroll" id="insBody"></div>
+    <div class="btn-row"><button class="btn primary" data-play>${icon('play')}재생하며 보기</button></div></div>`;
+  m.classList.add('open');
+  const show = (k) => { $$('[data-tab]', m).forEach((b) => b.classList.toggle('on', b.dataset.tab === k)); renderPanel(k, $('#insBody'), t, {}); };
+  show(tab);
+  const close = () => { m.classList.remove('open'); m.innerHTML = ''; };
+  m.onclick = (e) => {
+    if (e.target === m || e.target.closest('[data-x]')) return close();
+    const b = e.target.closest('[data-tab]'); if (b) show(b.dataset.tab);
+    if (e.target.closest('[data-play]')) { const k = $('[data-tab].on', m)?.dataset.tab || tab; close(); playTracks([id], 0, { shuffle: false }).then(() => { npTab = k; npOpen = true; renderNP(true); }); }
+  };
 }
 let vizRaf = 0;
 function startViz() {
@@ -928,7 +967,8 @@ const actions = {
   'focus-fav': () => { state.albumFocus.fav = !state.albumFocus.fav; render(true); },
   'focus-q': (el) => { state.albumFocus.quality = state.albumFocus.quality === el.dataset.q ? '' : el.dataset.q; render(true); },
   'track-sort': (el) => { const k = el.dataset.k; state.trackSort = { key: k, dir: state.trackSort.key === k ? -state.trackSort.dir : k === 'added' ? -1 : 1 }; render(true); },
-  'open-np': () => { if (player.current) { npOpen = true; renderNP(); } },
+  'open-np': () => { if (player.current) { npOpen = true; renderNP(true); } },
+  'np-tab': (el) => { npTab = el.dataset.tab; renderNP(true); },
   'close-np': () => { npOpen = false; renderNP(); },
   toggle: () => toggle(),
   next: () => next(),
@@ -965,6 +1005,7 @@ const actions = {
   'eq-on': () => { setDsp({ eqOn: !player.dsp.eqOn }); render(true); },
   headroom: () => { setDsp({ headroom: !player.dsp.headroom }); render(true); },
   'radio-toggle': () => { setRadio(!player.radio); render(true); },
+  'lyrics-online': () => { lyricsSettings.online = !lyricsSettings.online; render(true); },
   menu: () => { $('#sidebar').classList.add('open'); $('#scrim').classList.add('show'); },
   back: () => history.back(),
   forward: () => history.forward(),
@@ -1042,6 +1083,8 @@ document.addEventListener('keydown', (e) => {
     case '/': e.preventDefault(); $('#search').focus(); break;
     case 'f': case 'F': actions[npOpen ? 'close-np' : 'open-np'](); break;
     case 'q': case 'Q': actions.queue(); break;
+    case 'l': case 'L': if (player.current) { npTab = npOpen && npTab === 'lyrics' ? 'info' : 'lyrics'; npOpen = true; renderNP(true); } break;
+    case 'c': case 'C': if (player.current) { npTab = npOpen && npTab === 'chords' ? 'info' : 'chords'; npOpen = true; renderNP(true); } break;
     case 'm': case 'M': toggleMute(); break;
   }
 });
@@ -1071,7 +1114,8 @@ player.on((type) => {
     const box = $('[data-vlist]'); if (box) { box._range = ''; renderVList(); }
   }
   if (type === 'track' || type === 'queue' || type === 'state') renderQueue();
-  if (npOpen && (type === 'track' || type === 'state' || type === 'dsp' || type === 'queue')) renderNP();
+  if (npOpen && (type === 'track' || type === 'queue')) renderNP(type === 'track');
+  else if (npOpen && (type === 'state' || type === 'dsp')) patchNP();
   if (type === 'dsp' && openPop?.classList.contains('sp-pop')) closePop();
 });
 
