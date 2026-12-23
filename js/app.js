@@ -9,6 +9,7 @@ import {
   refreshOutputs, outputs, setOutput, canSelectOutput, outputLabel, isIOS, getAnalyser, graphActive,
 } from './player.js';
 import { renderPanel, updateLive, TABS, lyricsSettings } from './insights.js';
+import { openPractice, practicePage } from './practice.js';
 
 // ---------- helpers ----------
 const $ = (s, r = document) => r.querySelector(s);
@@ -197,6 +198,7 @@ function trackMenu(anchor, id) {
     { icon: 'album', label: '앨범으로 이동', fn: () => go(`/album/${enc(t.albumKey)}`) },
     { icon: 'artist', label: '아티스트로 이동', fn: () => go(`/artist/${enc(norm(splitArtists(t.artist)[0]))}`) },
     { icon: 'track', label: '가사·코드·분석', fn: () => openInsights(id, 'chords') },
+    { icon: 'piano', label: '피아노 연습', fn: () => openPractice(id) },
     { icon: 'info', label: '파일 정보', fn: () => showInfo(t) },
   ]);
 }
@@ -239,8 +241,8 @@ function playingMark(id) {
 function trackRow(t, i, list, opts = {}) {
   const mark = playingMark(t.id);
   const num = opts.num === 'track' ? (t.trackNo || '') : i + 1;
-  return `<div class="trow ${player.current?.id === t.id ? 'playing' : ''}" data-act="row" data-list="${list}" data-i="${i}" data-id="${esc(t.id)}" ${opts.style ? `style="${opts.style}"` : ''}>
-    <div class="t-num">${mark || `<span class="n">${num}</span>`}<button class="iconbtn sm play-i" data-act="play-row" data-list="${list}" data-i="${i}" aria-label="재생">${icon('play')}</button></div>
+  return `<div class="trow ${player.current?.id === t.id ? 'playing' : ''}" data-act="${opts.act || 'row'}" data-list="${list}" data-i="${i}" data-id="${esc(t.id)}" ${opts.style ? `style="${opts.style}"` : ''}>
+    <div class="t-num">${mark || `<span class="n">${num}</span>`}<button class="iconbtn sm play-i" data-act="${opts.act || 'play-row'}" data-list="${list}" data-i="${i}" data-id="${esc(t.id)}" aria-label="${opts.act ? '연습 시작' : '재생'}">${icon('play')}</button></div>
     <div class="t-main">${opts.cover ? coverHtml(t.albumKey, t.album, 'mini-cover') : ''}<div class="t-text"><div class="t-title">${esc(t.title)}</div>
       ${opts.sub !== false ? `<div class="t-sub">${esc(t.artist)}${opts.cover && opts.compact ? ` · ${esc(t.album)}` : ''}</div>` : ''}</div></div>
     ${opts.album !== false ? `<div class="t-col t-album link" data-act="nav" data-href="/album/${enc(t.albumKey)}">${esc(t.album)}</div>` : ''}
@@ -524,6 +526,11 @@ views.history = () => {
     ${items.length ? `<div class="tracks">${items.map((x, i) => trackRow(x.t, i, 'history', { cover: true })).join('').replace(/<div class="t-fmt">/g, () => `<div class="t-fmt">`)}</div>` : '<p class="muted">아직 재생 기록이 없습니다.</p>'}</div>`;
 };
 
+views.practice = () => {
+  const { list, html } = practicePage();
+  return html(trackList(list, 'practice', { cover: true, album: false, compact: true, act: 'practice' }));
+};
+
 views.search = (q) => {
   const term = norm(q.q || '');
   if (!term) return `<div class="page"><div class="page-head"><h1 class="page-title">검색</h1></div><p class="muted">아티스트, 앨범, 트랙, 작곡가, 장르를 검색할 수 있습니다.</p></div>`;
@@ -588,7 +595,7 @@ views.settings = () => {
 
     <div class="section-title">단축키</div>
     <div class="set-group"><div class="set-row"><div class="sr-desc" style="line-height:2.1">
-      <span class="kbd">Space</span> 재생/일시정지 · <span class="kbd">←</span> <span class="kbd">→</span> 10초 이동 · <span class="kbd">Shift</span>+<span class="kbd">←</span>/<span class="kbd">→</span> 이전/다음 곡 · <span class="kbd">↑</span> <span class="kbd">↓</span> 볼륨 · <span class="kbd">/</span> 검색 · <span class="kbd">F</span> 지금 재생 화면 · <span class="kbd">Q</span> 대기열 · <span class="kbd">L</span> 가사 · <span class="kbd">C</span> 코드 · <span class="kbd">Esc</span> 닫기</div></div></div>
+      <span class="kbd">Space</span> 재생/일시정지 · <span class="kbd">←</span> <span class="kbd">→</span> 10초 이동 · <span class="kbd">Shift</span>+<span class="kbd">←</span>/<span class="kbd">→</span> 이전/다음 곡 · <span class="kbd">↑</span> <span class="kbd">↓</span> 볼륨 · <span class="kbd">/</span> 검색 · <span class="kbd">F</span> 지금 재생 화면 · <span class="kbd">Q</span> 대기열 · <span class="kbd">L</span> 가사 · <span class="kbd">C</span> 코드 · <span class="kbd">P</span> 피아노 연습 · <span class="kbd">Esc</span> 닫기</div></div></div>
 
     <div class="section-title">저장공간</div>
     <div class="set-group"><div class="set-row"><div class="sr-text"><div class="sr-desc" data-storage>계산 중…</div></div><button class="btn danger" data-act="clear-all">${icon('trash')}라이브러리 초기화</button></div></div>
@@ -669,6 +676,7 @@ function sidebarHtml() {
     ${item('/favorites', 'heart', '즐겨찾기')}
     ${item('/playlists', 'playlist', '플레이리스트', lib.playlists.length)}
     ${item('/history', 'history', '재생 기록')}
+    ${item('/practice', 'piano', '피아노 연습')}
     </div>
     <div class="sidebar-foot">${item('/settings', 'settings', '설정')}</div>`;
 }
@@ -979,6 +987,7 @@ const actions = {
   'focus-fav': () => { state.albumFocus.fav = !state.albumFocus.fav; render(true); },
   'focus-q': (el) => { state.albumFocus.quality = state.albumFocus.quality === el.dataset.q ? '' : el.dataset.q; render(true); },
   'track-sort': (el) => { const k = el.dataset.k; state.trackSort = { key: k, dir: state.trackSort.key === k ? -state.trackSort.dir : k === 'added' ? -1 : 1 }; render(true); },
+  practice: (el) => { $('#modal').classList.remove('open'); $('#modal').innerHTML = ''; openPractice(el.dataset.id); },
   'open-np': () => { if (player.current) { npOpen = true; renderNP(true); } },
   'np-tab': (el) => { npTab = el.dataset.tab; renderNP(true); },
   'close-np': () => { npOpen = false; renderNP(); },
@@ -1098,6 +1107,7 @@ document.addEventListener('keydown', (e) => {
     case 'l': case 'L': if (player.current) { npTab = npOpen && npTab === 'lyrics' ? 'info' : 'lyrics'; npOpen = true; renderNP(true); } break;
     case 'c': case 'C': if (player.current) { npTab = npOpen && npTab === 'chords' ? 'info' : 'chords'; npOpen = true; renderNP(true); } break;
     case 'm': case 'M': toggleMute(); break;
+    case 'p': case 'P': if (player.current) openPractice(player.current.id); else go('/practice'); break;
   }
 });
 
@@ -1158,6 +1168,7 @@ async function boot() {
       <button data-act="menu">${icon('menu')}더 보기</button>
     </nav>
     <div id="nowplaying"></div>
+    <div id="practice"></div>
     <div id="modal"></div>
     <div id="toast"></div>
     <div id="importBar"></div>`);
