@@ -24,6 +24,8 @@ npx serve .          # 또는 python3 -m http.server 8080
 | `js/library.js` | 가져오기(폴더 연결 / 파일 복사), IndexedDB 저장, 앨범·아티스트·장르·작곡가·태그 인덱스, 플레이리스트 |
 | `js/player.js` | 재생 엔진: 대기열, 근접 갭리스 프리로드, 셔플/반복, 라디오, EQ·ReplayGain(Web Audio), 시그널 패스, 출력 장치, 잠금화면 제어 |
 | `js/app.js` | 화면: 홈, 앨범, 아티스트, 트랙, 장르, 작곡가, 태그, 플레이리스트, 즐겨찾기, 기록, 검색, 설정, Now Playing, 대기열 |
+| `js/practice.js`, `js/practice-core.js` | 피아노 연습: 코드마다 노래를 멈추고 맞는 건반을 누르면 진행 |
+| `js/midi.js`, `js/piano.js`, `samples/piano/` | MIDI 피아노 입력(Web MIDI), 내장 피아노 소리. 샘플은 Salamander Grand Piano V3 (Alexander Holm, CC BY 3.0) |
 | `js/demo.js` | 데모 라이브러리(생성한 커버와 합성 오디오) |
 | `sw.js`, `manifest.webmanifest` | 오프라인 캐시와 앱 설치 정보 |
 
@@ -31,5 +33,7 @@ npx serve .          # 또는 python3 -m http.server 8080
 
 - 폴더 연결(파일을 복사하지 않고 원래 위치에서 재생)은 Chrome·Edge(Windows, macOS)에서 지원됩니다. 다른 브라우저는 선택한 파일을 앱 저장공간(IndexedDB)에 복사합니다.
 - iPhone에서는 DSP 엔진(EQ)을 기본으로 꺼 둡니다. 켜면 화면이 잠겼을 때 재생이 멈출 수 있습니다.
+- 피아노 연습의 MIDI 연결은 Chrome·Edge(Windows, macOS)에서 동작합니다. Safari와 iPhone은 Web MIDI를 지원하지 않아 화면 건반만 쓸 수 있습니다.
+- Kontakt로 소리를 내려면 연습 화면의 ‘건반 소리’를 Kontakt로 바꾸고 Kontakt에서 같은 피아노를 MIDI 입력으로 고릅니다. 두 앱이 피아노를 함께 쓰지 못하면 가상 MIDI 포트(macOS IAC, Windows loopMIDI 등)를 ‘신호 전달’로 고릅니다.
 - ALAC은 Safari에서만, Opus/Vorbis는 Chrome·Edge·최신 Safari에서 재생됩니다.
 - 네이티브 앱(exe/dmg/App Store)이 필요하면 같은 코드를 Tauri로 감쌀 수 있습니다.

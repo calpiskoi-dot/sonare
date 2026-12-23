@@ -1,6 +1,6 @@
 // Offline cache for the app shell. Music files never pass through here.
-const CACHE = 'sonare-v4';
-const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/library.js', 'js/player.js', 'js/tags.js', 'js/db.js', 'js/icons.js', 'js/demo.js', 'js/lyrics.js', 'js/analysis.js', 'js/analysis-core.js', 'js/analysis-worker.js', 'js/insights.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
+const CACHE = 'sonare-v5';
+const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/library.js', 'js/player.js', 'js/tags.js', 'js/db.js', 'js/icons.js', 'js/demo.js', 'js/lyrics.js', 'js/analysis.js', 'js/analysis-core.js', 'js/analysis-worker.js', 'js/insights.js', 'js/practice.js', 'js/practice-core.js', 'js/midi.js', 'js/piano.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', (e) => {

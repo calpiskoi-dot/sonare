@@ -3,6 +3,7 @@ import { getLyrics, lineIndexAt, clearLyrics, lyricsSettings } from './lyrics.js
 import { analyzeTrack, cachedAnalysis, loadAnalysis, clearAnalysis } from './analysis.js';
 import { getTrackFile } from './library.js';
 import { readTags } from './tags.js';
+import { CHORD_TONES as INTERVALS } from './practice-core.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtTime = (s) => { s = Math.max(0, Math.floor(s || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
@@ -67,9 +68,10 @@ async function ensureAnalysis(el, t, ctx) {
 }
 
 const QUALITY_KO = { '': '메이저', m: '마이너', 7: '도미넌트 세븐스', maj7: '메이저 세븐스', m7: '마이너 세븐스', dim: '디미니시', sus4: '서스 포' };
-const INTERVALS = { '': [0, 4, 7], m: [0, 3, 7], 7: [0, 4, 7, 10], maj7: [0, 4, 7, 11], m7: [0, 3, 7, 10], dim: [0, 3, 6], sus4: [0, 5, 7] };
 const SHARP = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const FLAT = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+export const keyName = (pc, flats) => (flats ? FLAT : SHARP)[pc];
+export const chordTitle = (c, flats) => `${pretty(keyName(c.root, flats))} ${QUALITY_KO[c.q] ?? ''}`;
 function harmonicFunction(roman) {
   const r = roman.replace(/^[♭♯]/, '').replace(/[^IViv]/g, '').toUpperCase();
   if (/^[♭♯]/.test(roman)) return '차용·경과 화음';
@@ -77,7 +79,7 @@ function harmonicFunction(roman) {
 }
 // Voicing on a 3-octave keyboard (C3–B5): bass root in octave 3, chord in octave 4
 const KB_LO = 48, KB_HI = 83;
-function voicing(c) {
+export function voicing(c) {
   if (!c || c.root < 0) return { bass: [], hand: [] };
   const iv = INTERVALS[c.q] || INTERVALS[''];
   const base = 60 + c.root;
@@ -124,7 +126,7 @@ async function renderChords(el, t, ctx) {
   el._an = an; el._ci = null; el._flow = flow;
   el.innerHTML = `<div class="chords">
     <div class="chord-meta"><span><b>${esc(pretty(an.key.name))}</b></span><span><b>${Math.round(an.tempo)}</b> BPM</span><span><b>${an.meter}/4</b></span>
-      ${an.progression ? `<span class="prog">반복 진행 <b>${esc(pretty(an.progression))}</b></span>` : ''}</div>
+      ${an.progression ? `<span class="prog">반복 진행 <b>${esc(pretty(an.progression))}</b></span>` : ''}<button class="pr-start" data-act="practice" data-id="${esc(t.id)}">피아노로 연습</button></div>
     <div class="chord-stage">
       <div class="chord-card" data-ccard>
         <div class="cc-name" data-cname>—</div>

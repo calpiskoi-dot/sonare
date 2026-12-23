@@ -293,6 +293,7 @@ export async function toggle() {
   if (e.paused) { if (ctx?.state === 'suspended') await ctx.resume(); e.play().catch((err) => { player.error = err.message; emit('state'); }); }
   else e.pause();
 }
+export function pause() { els[cur].pause(); }
 export function next() { const ni = nextIndex(true); if (ni >= 0) loadIndex(ni, true); }
 export function prev() {
   if (player.time > 3 || player.index <= 0) { seek(0); return; }
