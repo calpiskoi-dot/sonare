@@ -27,7 +27,7 @@ async function renderLyrics(el, t, ctx) {
     return;
   }
   el.innerHTML = `<div class="lyrics ${ly.synced ? 'synced' : 'plain'}">${ly.lines.map((l, i) =>
-    `<p data-li="${i}" ${l.t != null ? `data-t="${l.t}"` : ''} class="${l.text ? '' : 'gap'}">${l.text ? esc(l.text) : '♪'}</p>`).join('')}
+    `<p data-li="${i}" ${l.t != null ? `data-t="${l.t}"` : ''} class="${l.text ? '' : 'gap'}"><span>${l.text ? esc(l.text) : '♪'}</span></p>`).join('')}
     <div class="ins-src">출처: ${esc(ly.source || '')}${ly.synced ? ' · 실시간 동기화' : ' · 시간 정보 없음'}</div></div>`;
   el._lyrics = ly;
   el._li = -2;
@@ -59,7 +59,8 @@ export function chordAt(an, time) {
   }
   return null;
 }
-const chordLabel = (c) => (c === 'N' ? '–' : esc(c));
+export const pretty = (c) => String(c ?? '').replace(/#/g, '♯').replace(/([A-G])b/g, '$1♭');
+const chordLabel = (c) => (c === 'N' ? '–' : esc(pretty(c)));
 
 async function ensureAnalysis(el, t, ctx) {
   let an = cachedAnalysis(t.id) || (await loadAnalysis(t.id));
@@ -81,21 +82,92 @@ async function ensureAnalysis(el, t, ctx) {
   return ctx.stale() ? null : an;
 }
 
+const QUALITY_KO = { '': '메이저', m: '마이너', 7: '도미넌트 세븐스', maj7: '메이저 세븐스', m7: '마이너 세븐스', dim: '디미니시', sus4: '서스 포' };
+const INTERVALS = { '': [0, 4, 7], m: [0, 3, 7], 7: [0, 4, 7, 10], maj7: [0, 4, 7, 11], m7: [0, 3, 7, 10], dim: [0, 3, 6], sus4: [0, 5, 7] };
+const SHARP = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const FLAT = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+function harmonicFunction(roman) {
+  const r = roman.replace(/^[♭♯]/, '').replace(/[^IViv]/g, '').toUpperCase();
+  if (/^[♭♯]/.test(roman)) return '차용·경과 화음';
+  return { I: '토닉 · 으뜸화음', IV: '서브도미넌트 · 버금딸림화음', II: '서브도미넌트 계열', V: '도미넌트 · 딸림화음', VII: '도미넌트 계열', VI: '토닉 대리', III: '토닉 대리' }[r] || '';
+}
+// Voicing on a 3-octave keyboard (C3–B5): bass root in octave 3, chord in octave 4
+const KB_LO = 48, KB_HI = 83;
+function voicing(c) {
+  if (!c || c.root < 0) return { bass: [], hand: [] };
+  const iv = INTERVALS[c.q] || INTERVALS[''];
+  const base = 60 + c.root;
+  return { bass: [48 + c.root], hand: iv.map((x) => base + x) };
+}
+function keyboardSvg(flats) {
+  const names = flats ? FLAT : SHARP;
+  const W = 24, H = 128, BW = 15, BH = 80;
+  const whites = [], blacks = [];
+  let wi = 0;
+  for (let m = KB_LO; m <= KB_HI; m++) {
+    const pc = m % 12;
+    const black = [1, 3, 6, 8, 10].includes(pc);
+    const label = names[pc].replace('#', '♯').replace(/^([A-G])b$/, '$1♭');
+    if (black) blacks.push(`<g class="k b" data-m="${m}"><rect x="${wi * W - BW / 2}" y="0" width="${BW}" height="${BH}" rx="2.5"/><text x="${wi * W}" y="${BH - 9}">${label}</text></g>`);
+    else { whites.push(`<g class="k w" data-m="${m}"><rect x="${wi * W + 0.5}" y="0" width="${W - 1}" height="${H}" rx="3"/><text x="${wi * W + W / 2}" y="${H - 11}">${label}</text>${pc === 0 ? `<text class="oct" x="${wi * W + W / 2}" y="${H - 28}">C${Math.floor(m / 12) - 1}</text>` : ''}</g>`); wi++; }
+  }
+  return `<svg class="keyboard" viewBox="0 0 ${wi * W} ${H}" preserveAspectRatio="none" role="img" aria-label="피아노 건반">${whites.join('')}${blacks.join('')}</svg>`;
+}
+function showChord(el, c, an) {
+  const flats = an.key.flats;
+  const names = flats ? FLAT : SHARP;
+  const card = el.querySelector('[data-ccard]');
+  if (!card) return;
+  const has = c && c.chord !== 'N' && c.root >= 0;
+  const notes = has ? (INTERVALS[c.q] || INTERVALS['']).map((x) => names[(c.root + x) % 12]) : [];
+  card.classList.remove('swap'); void card.offsetWidth; card.classList.add('swap');
+  card.querySelector('[data-cname]').textContent = has ? pretty(c.chord) : '—';
+  card.querySelector('[data-cdesc]').textContent = has ? `${pretty(names[c.root])} ${QUALITY_KO[c.q] ?? ''}` : '코드 없음 (쉬는 구간)';
+  card.querySelector('[data-cnotes]').innerHTML = notes.map((n, i) => `<span class="${i === 0 ? 'root' : ''}">${esc(pretty(n))}</span>`).join('');
+  card.querySelector('[data-cfunc]').innerHTML = has && c.roman ? `<b>${esc(c.roman)}</b>${esc(harmonicFunction(c.roman))}` : '';
+  const v = voicing(has ? c : null);
+  el.querySelectorAll('.keyboard .k').forEach((k) => {
+    const m = +k.dataset.m;
+    k.classList.toggle('on', v.hand.includes(m));
+    k.classList.toggle('bass', v.bass.includes(m));
+  });
+}
+
 async function renderChords(el, t, ctx) {
   const an = await ensureAnalysis(el, t, ctx);
   if (!an) return;
   const bars = barsFrom(an);
-  el._an = an; el._bars = bars; el._bi = -2; el._ci = null;
+  const flow = an.chords.filter((c) => c.chord !== 'N');
+  el._an = an; el._bars = bars; el._bi = -2; el._ci = null; el._flow = flow;
   el.innerHTML = `<div class="chords">
-    <div class="chord-now"><div><div class="chord-big" data-cnow>–</div><div class="chord-roman" data-croman></div></div>
-      <div class="chord-next"><span class="faint">다음</span><div data-cnext></div></div></div>
-    <div class="chord-meta"><span><b>${esc(an.key.name)}</b> 키</span><span><b>${Math.round(an.tempo)}</b> BPM</span><span><b>${an.meter}/4</b> 박자</span>
-      ${an.progression ? `<span>자주 나오는 진행 <b>${esc(an.progression)}</b></span>` : ''}</div>
-    ${bars.length ? `<div class="chord-sheet" style="--meter:${an.meter}">${bars.map((b, i) => `<button class="bar-cell" data-bar="${i}" data-seekto="${b.start}"><span class="bar-no">${i + 1}</span>${b.chords.map(chordLabel).join(' ') || '–'}</button>`).join('')}</div>`
-      : `<div class="chord-list">${an.chords.map((c) => `<button class="bar-cell" data-seekto="${c.start}">${chordLabel(c.chord)}</button>`).join('')}</div>`}
+    <div class="chord-meta"><span><b>${esc(pretty(an.key.name))}</b></span><span><b>${Math.round(an.tempo)}</b> BPM</span><span><b>${an.meter}/4</b></span>
+      ${an.progression ? `<span class="prog">반복 진행 <b>${esc(pretty(an.progression))}</b></span>` : ''}</div>
+    <div class="chord-stage">
+      <div class="chord-card" data-ccard>
+        <div class="cc-name" data-cname>—</div>
+        <div class="cc-side"><div class="cc-desc" data-cdesc></div>
+        <div class="cc-notes" data-cnotes></div>
+        <div class="cc-func" data-cfunc></div></div>
+      </div>
+      <div class="kb-wrap">${keyboardSvg(an.key.flats)}<div class="kb-legend"><span><i class="lg-bass"></i>왼손 베이스</span><span><i class="lg-hand"></i>오른손 코드</span></div></div>
+    </div>
+    <div class="chord-flow${ctx.live ? "" : " static"}" data-flow>${flow.map((c, i) => `<button class="fchip" data-fi="${i}" ${ctx.live ? `data-seekto="${c.start}"` : ''} style="--w:${Math.max(64, Math.min(200, (c.end - c.start) * 26))}px"><b>${esc(pretty(c.chord))}</b><small>${esc(c.roman)}</small><i></i></button>`).join('')}</div>
+    <details class="chord-sheet-wrap"><summary>전체 코드표 · ${bars.length || flow.length}${bars.length ? '마디' : '개'}</summary>
+    ${bars.length ? `<div class="chord-sheet" style="--meter:${an.meter}">${bars.map((b, i) => `<button class="bar-cell" data-bar="${i}" ${ctx.live ? `data-seekto="${b.start}"` : ''}><span class="bar-no">${i + 1}</span>${b.chords.map(chordLabel).join(' ') || '–'}</button>`).join('')}</div>` : ''}
+    </details>
     <div class="ins-src">자동 분석 결과라 실제 악보와 다를 수 있어요 · <button class="linkbtn" data-ins="reanalyze">다시 분석</button></div></div>`;
-  if (ctx.live) updateLive(el, 'chords', ctx.time());
-  else el.querySelector('.chord-now')?.remove();
+  if (!ctx.live) {
+    // static view: tap a chord to see it on the keyboard
+    showChord(el, flow[0], an);
+    el.querySelector('[data-fi="0"]')?.classList.add('on');
+    el.querySelector('[data-flow]').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-fi]');
+      if (!b) return;
+      el.querySelectorAll('.fchip.on').forEach((x) => x.classList.remove('on'));
+      b.classList.add('on');
+      showChord(el, flow[+b.dataset.fi], an);
+    });
+  } else updateLive(el, 'chords', ctx.time());
 }
 
 // ---------- analysis ----------
@@ -178,16 +250,24 @@ export function renderPanel(kind, el, t, opts = {}) {
 export function updateLive(el, kind, time) {
   if (!el) return;
   if (kind === 'lyrics' && el._lyrics?.synced) {
-    const i = lineIndexAt(el._lyrics.lines, time);
-    if (i === el._li) return;
-    el._li = i;
-    el.querySelectorAll('p.on').forEach((p) => p.classList.remove('on'));
-    const p = el.querySelector(`[data-li="${i}"]`);
-    if (p) {
-      p.classList.add('on');
-      const box = el;
-      const top = p.offsetTop - box.clientHeight * 0.38;
-      box.scrollTo({ top, behavior: 'smooth' });
+    const lines = el._lyrics.lines;
+    const i = lineIndexAt(lines, time);
+    if (i !== el._li) {
+      el._li = i;
+      el.querySelectorAll('p.on, p.past').forEach((p) => p.classList.remove('on', 'past'));
+      for (let k = Math.max(0, i - 3); k < i; k++) el.querySelector(`[data-li="${k}"]`)?.classList.add('past');
+      const p = el.querySelector(`[data-li="${i}"]`);
+      if (p) {
+        p.classList.add('on');
+        el.scrollTo({ top: p.offsetTop - el.clientHeight * 0.36, behavior: 'smooth' });
+      }
+      el._cur = p;
+    }
+    // sweep across the current line until the next one starts
+    if (el._cur && i >= 0) {
+      const t0 = lines[i].t, t1 = lines[i + 1]?.t ?? t0 + 5;
+      const prog = Math.max(0, Math.min(1, (time - t0) / Math.max(0.5, (t1 - t0) * 0.85)));
+      el._cur.style.setProperty('--p', `${(prog * 100).toFixed(1)}%`);
     }
   } else if (kind === 'chords' && el._an) {
     const an = el._an;
@@ -195,27 +275,27 @@ export function updateLive(el, kind, time) {
     const key = c ? c.start : -1;
     if (key !== el._ci) {
       el._ci = key;
-      const now = el.querySelector('[data-cnow]'), roman = el.querySelector('[data-croman]'), nx = el.querySelector('[data-cnext]');
-      if (now) now.textContent = c && c.chord !== 'N' ? c.chord : '–';
-      if (roman) roman.textContent = c?.roman || '';
-      if (nx) {
-        const i = c ? an.chords.indexOf(c) : an.chords.findIndex((x) => x.start > time) - 1;
-        nx.innerHTML = an.chords.slice(i + 1).filter((x) => x.chord !== 'N').slice(0, 3).map((x) => `<span>${esc(x.chord)}</span>`).join('');
+      showChord(el, c, an);
+      const flow = el._flow || [];
+      const fi = c ? flow.indexOf(c) : -1;
+      el.querySelectorAll('.fchip.on, .fchip.past').forEach((x) => x.classList.remove('on', 'past'));
+      flow.forEach((f, k) => { if (f.end <= time) el.querySelector(`[data-fi="${k}"]`)?.classList.add('past'); });
+      const chip = fi >= 0 ? el.querySelector(`[data-fi="${fi}"]`) : null;
+      el._chip = chip;
+      if (chip) {
+        chip.classList.add('on');
+        const box = chip.parentElement;
+        box.scrollTo({ left: chip.offsetLeft - box.clientWidth / 2 + chip.offsetWidth / 2, behavior: 'smooth' });
       }
     }
+    if (el._chip && c) el._chip.style.setProperty('--p', `${Math.min(100, ((time - c.start) / (c.end - c.start)) * 100).toFixed(1)}%`);
     const bars = el._bars || [];
     let bi = -1;
     for (let i = 0; i < bars.length; i++) if (time >= bars[i].start - 0.05) bi = i; else break;
     if (bi !== el._bi) {
       el._bi = bi;
       el.querySelectorAll('.bar-cell.on').forEach((b) => b.classList.remove('on'));
-      const cell = el.querySelector(`[data-bar="${bi}"]`);
-      if (cell) {
-        cell.classList.add('on');
-        const sheet = cell.parentElement;
-        const top = cell.offsetTop - sheet.offsetTop;
-        if (top < el.scrollTop + 60 || top > el.scrollTop + el.clientHeight - 80) el.scrollTo({ top: top - 80, behavior: 'smooth' });
-      }
+      el.querySelector(`[data-bar="${bi}"]`)?.classList.add('on');
     }
   } else if (kind === 'analysis' && el._an) {
     const ph = el.querySelector('[data-playhead]');
