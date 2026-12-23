@@ -35,21 +35,6 @@ async function renderLyrics(el, t, ctx) {
 }
 
 // ---------- chords ----------
-function barsFrom(an) {
-  const meter = an.meter || 4;
-  const beats = an.beats.length > 4 ? an.beats : [];
-  const bars = [];
-  for (let i = 0; i < beats.length; i += meter) {
-    const start = beats[i], end = beats[i + meter] ?? an.duration;
-    const chords = [];
-    for (let b = i; b < Math.min(beats.length, i + meter); b++) {
-      const c = chordAt(an, beats[b] + 0.05);
-      if (c && (!chords.length || chords[chords.length - 1] !== c.chord)) chords.push(c.chord);
-    }
-    bars.push({ start, end, chords });
-  }
-  return bars;
-}
 export function chordAt(an, time) {
   const cs = an.chords;
   let lo = 0, hi = cs.length - 1;
@@ -60,7 +45,6 @@ export function chordAt(an, time) {
   return null;
 }
 export const pretty = (c) => String(c ?? '').replace(/#/g, '♯').replace(/([A-G])b/g, '$1♭');
-const chordLabel = (c) => (c === 'N' ? '–' : esc(pretty(c)));
 
 async function ensureAnalysis(el, t, ctx) {
   let an = cachedAnalysis(t.id) || (await loadAnalysis(t.id));
@@ -136,9 +120,8 @@ function showChord(el, c, an) {
 async function renderChords(el, t, ctx) {
   const an = await ensureAnalysis(el, t, ctx);
   if (!an) return;
-  const bars = barsFrom(an);
   const flow = an.chords.filter((c) => c.chord !== 'N');
-  el._an = an; el._bars = bars; el._bi = -2; el._ci = null; el._flow = flow;
+  el._an = an; el._ci = null; el._flow = flow;
   el.innerHTML = `<div class="chords">
     <div class="chord-meta"><span><b>${esc(pretty(an.key.name))}</b></span><span><b>${Math.round(an.tempo)}</b> BPM</span><span><b>${an.meter}/4</b></span>
       ${an.progression ? `<span class="prog">반복 진행 <b>${esc(pretty(an.progression))}</b></span>` : ''}</div>
@@ -152,9 +135,6 @@ async function renderChords(el, t, ctx) {
       <div class="kb-wrap">${keyboardSvg(an.key.flats)}<div class="kb-legend"><span><i class="lg-bass"></i>왼손 베이스</span><span><i class="lg-hand"></i>오른손 코드</span></div></div>
     </div>
     <div class="chord-flow${ctx.live ? "" : " static"}" data-flow>${flow.map((c, i) => `<button class="fchip" data-fi="${i}" ${ctx.live ? `data-seekto="${c.start}"` : ''} style="--w:${Math.max(64, Math.min(200, (c.end - c.start) * 26))}px"><b>${esc(pretty(c.chord))}</b><small>${esc(c.roman)}</small><i></i></button>`).join('')}</div>
-    <details class="chord-sheet-wrap"><summary>전체 코드표 · ${bars.length || flow.length}${bars.length ? '마디' : '개'}</summary>
-    ${bars.length ? `<div class="chord-sheet" style="--meter:${an.meter}">${bars.map((b, i) => `<button class="bar-cell" data-bar="${i}" ${ctx.live ? `data-seekto="${b.start}"` : ''}><span class="bar-no">${i + 1}</span>${b.chords.map(chordLabel).join(' ') || '–'}</button>`).join('')}</div>` : ''}
-    </details>
     <div class="ins-src">자동 분석 결과라 실제 악보와 다를 수 있어요 · <button class="linkbtn" data-ins="reanalyze">다시 분석</button></div></div>`;
   if (!ctx.live) {
     // static view: tap a chord to see it on the keyboard
@@ -289,14 +269,6 @@ export function updateLive(el, kind, time) {
       }
     }
     if (el._chip && c) el._chip.style.setProperty('--p', `${Math.min(100, ((time - c.start) / (c.end - c.start)) * 100).toFixed(1)}%`);
-    const bars = el._bars || [];
-    let bi = -1;
-    for (let i = 0; i < bars.length; i++) if (time >= bars[i].start - 0.05) bi = i; else break;
-    if (bi !== el._bi) {
-      el._bi = bi;
-      el.querySelectorAll('.bar-cell.on').forEach((b) => b.classList.remove('on'));
-      el.querySelector(`[data-bar="${bi}"]`)?.classList.add('on');
-    }
   } else if (kind === 'analysis' && el._an) {
     const ph = el.querySelector('[data-playhead]');
     if (ph) ph.style.left = pct(Math.min(1, time / el._an.duration));

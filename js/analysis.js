@@ -2,7 +2,7 @@
 import { db } from './db.js';
 import { getTrackFile } from './library.js';
 
-const VERSION = 1;
+const VERSION = 2; // 2: peak-picked, tuning-corrected chroma with per-song switching
 const mem = new Map();
 const running = new Map();
 let worker = null, seq = 0;

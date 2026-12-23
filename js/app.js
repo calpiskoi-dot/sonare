@@ -724,6 +724,18 @@ async function updateNowbar() {
   } else if (!player.error && t) $('#nbSub').textContent = `${t.artist} — ${t.album}`;
   updateTime();
 }
+// timeupdate only fires ~4×/s; while lyrics or chords are on screen, follow playback every frame
+let liveRaf = 0;
+function kickLive() {
+  if (liveRaf || !player.playing) return;
+  const step = () => {
+    liveRaf = 0;
+    if (!npOpen || !player.playing || (npTab !== 'lyrics' && npTab !== 'chords') || document.hidden) return;
+    updateLive($('#npPanel'), npTab, player.time);
+    liveRaf = requestAnimationFrame(step);
+  };
+  liveRaf = requestAnimationFrame(step);
+}
 function updateTime() {
   const d = player.duration, c = player.time;
   const pct = d ? (c / d) * 100 : 0;
@@ -732,7 +744,7 @@ function updateTime() {
   $('#pFill').style.width = pct + '%';
   $('#pKnob').style.left = pct + '%';
   $('#miniFill').style.width = pct + '%';
-  if (npOpen && npTab !== 'info') updateLive($('#npPanel'), npTab, c);
+  if (npOpen && npTab !== 'info') { updateLive($('#npPanel'), npTab, c); if (npTab !== 'analysis') kickLive(); }
   if (npOpen) {
     $('#npCur').textContent = fmtTime(c);
     $('#npDur').textContent = fmtTime(d);

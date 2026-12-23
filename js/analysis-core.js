@@ -251,38 +251,61 @@ export function analyze(input, sr, progress = () => {}) {
   if (beats.length < 4) { beats = []; for (let t = 0; t < duration; t += 60 / (bpm || 120)) beats.push(t); }
   progress(0.65);
 
-  // --- chroma (4096 FFT, hop 1024 ≈ 93 ms) ---
-  const cPlan = fftPlan(4096), cMag = new Float32Array(2048);
+  // --- chroma (4096 FFT, hop 1024 ≈ 93 ms) from spectral peaks, tuning-corrected ---
+  // Only peaks that stand out from their ±1 semitone neighbourhood count, so drums,
+  // noise and reverb tails add little; a global tuning offset is estimated first so
+  // recordings that are not at A=440 still land on the right pitch classes.
+  const cPlan = fftPlan(4096), cMag = new Float32Array(2048), cum = new Float64Array(2049);
   const cHop = 1024;
   const cFrames = Math.max(1, Math.floor((x.length - 4096) / cHop));
-  const pcOf = new Int8Array(2048).fill(-1), pcW = new Float32Array(2048), bassOf = new Int8Array(2048).fill(-1);
-  for (let k = 1; k < 2048; k++) {
-    const f = (k * fs) / 4096;
-    const midi = 12 * Math.log2(f / 440) + 69;
-    const near = Math.round(midi);
-    const dist = Math.abs(midi - near);
-    const pc = ((near % 12) + 12) % 12;
-    if (f >= 80 && f <= 2000) { pcOf[k] = pc; pcW[k] = Math.max(0, 1 - dist * 2); }
-    if (f >= 35 && f < 200) bassOf[k] = pc;
-  }
-  const chroma = new Float32Array(cFrames * 12), bass = new Float32Array(cFrames * 12), cEnergy = new Float32Array(cFrames);
-  for (let f = 0; f < cFrames; f++) {
+  const binHz = fs / 4096;
+  const kLo = Math.max(2, Math.floor(35 / binHz)), kHi = Math.min(2045, Math.ceil(2100 / binHz));
+  const cEnergy = new Float32Array(cFrames);
+  function framePeaks(f, cb) {
     magSpectrum(x, f * cHop, cPlan, cMag);
-    // whiten a little: subtract local mean in log domain is costly; use sqrt compression instead
-    for (let k = 1; k < 2048; k++) {
-      const m = Math.sqrt(cMag[k]);
-      if (pcOf[k] >= 0) chroma[f * 12 + pcOf[k]] += m * pcW[k];
-      if (bassOf[k] >= 0) bass[f * 12 + bassOf[k]] += m;
-      cEnergy[f] += cMag[k] * cMag[k];
+    let e = 0;
+    for (let k = 0; k < 2048; k++) { cum[k + 1] = cum[k] + cMag[k]; e += cMag[k] * cMag[k]; }
+    cEnergy[f] = e;
+    for (let k = kLo; k <= kHi; k++) {
+      const m = cMag[k];
+      if (m <= cMag[k - 1] || m < cMag[k + 1]) continue;
+      const half = Math.max(4, Math.round(k * 0.06));
+      const a = Math.max(0, k - half), b = Math.min(2048, k + half + 1);
+      const ratio = m / ((cum[b] - cum[a]) / (b - a) + 1e-12);
+      if (ratio < 2) continue;
+      const l0 = Math.log(cMag[k - 1] + 1e-12), l1 = Math.log(m + 1e-12), l2 = Math.log(cMag[k + 1] + 1e-12);
+      const den = l0 - 2 * l1 + l2;
+      const d = den < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (l0 - l2)) / den)) : 0;
+      cb((k + d) * binHz, Math.sqrt(m) * Math.min(1, Math.log(ratio / 2) / Math.log(4)));
     }
-    if ((f & 255) === 0) progress(0.65 + 0.25 * (f / cFrames));
+  }
+  let tx = 0, ty = 0;
+  const tStep = Math.max(1, Math.floor(cFrames / 400));
+  for (let f = 0; f < cFrames; f += tStep) framePeaks(f, (hz, sal) => {
+    if (hz < 100 || hz > 2000) return;
+    const dev = 12 * Math.log2(hz / 440);
+    tx += sal * Math.cos(2 * Math.PI * dev); ty += sal * Math.sin(2 * Math.PI * dev);
+  });
+  const tuning = tx || ty ? Math.atan2(ty, tx) / (2 * Math.PI) : 0; // semitones, −0.5…0.5
+  progress(0.7);
+  const chroma = new Float32Array(cFrames * 12), bass = new Float32Array(cFrames * 12);
+  for (let f = 0; f < cFrames; f++) {
+    framePeaks(f, (hz, sal) => {
+      const midi = 12 * Math.log2(hz / 440) + 69 - tuning;
+      const near = Math.round(midi);
+      const w = Math.max(0, 1 - Math.abs(midi - near) * 2.5);
+      if (!w) return;
+      const pc = ((near % 12) + 12) % 12;
+      if (hz >= 80) chroma[f * 12 + pc] += sal * w;
+      if (hz < 180) bass[f * 12 + pc] += sal * w * (hz < 135 ? 1 : 0.25); // bass-guitar range
+    });
+    if ((f & 255) === 0) progress(0.7 + 0.2 * (f / cFrames));
   }
   const frameTime = (f) => (f * cHop + 2048) / fs;
 
   // beat-synchronous chroma
   const segs = [];
   const grid = [0, ...beats.filter((b) => b > 0.05), duration];
-  const eMax = Math.max(...cEnergy) || 1;
   const globalChroma = new Float64Array(12);
   for (let i = 0; i + 1 < grid.length; i++) {
     const t0 = grid[i], t1 = grid[i + 1];
@@ -296,8 +319,9 @@ export function analyze(input, sr, progress = () => {}) {
     if (!n) continue;
     const norm = Math.hypot(...c) || 1, bnorm = Math.max(...bc) || 1;
     for (let p = 0; p < 12; p++) { c[p] /= norm; bc[p] /= bnorm; globalChroma[p] += c[p] * Math.sqrt(e / n); }
-    segs.push({ t0, t1, c, bc, e: e / n / eMax });
+    segs.push({ t0, t1, c, bc, e: e / n, flat: norm });
   }
+  const eMed = median(segs.map((s) => s.e)) || 1;
   const key = detectKey(Array.from(globalChroma));
 
   // chord candidates
@@ -307,25 +331,34 @@ export function analyze(input, sr, progress = () => {}) {
     ty.iv.forEach((iv, j) => { tpl[(r + iv) % 12] = j === 3 ? 0.7 : 1; });
     const tn = Math.hypot(...tpl);
     for (let p = 0; p < 12; p++) tpl[p] /= tn;
-    states.push({ root: r, q: ty.q, w: ty.w, tpl });
+    states.push({ root: r, q: ty.q, w: ty.w, tpl, tones: ty.iv.map((iv) => (r + iv) % 12) });
   }
   const NS = states.length + 1; // last = no chord
+  const scale0 = key.mode === 'major' ? MAJ_SCALE : MIN_SCALE;
   const emis = segs.map((s) => {
     const out = new Float64Array(NS);
     for (let i = 0; i < states.length; i++) {
       const st = states[i];
       let d = 0; for (let p = 0; p < 12; p++) d += s.c[p] * st.tpl[p];
-      // diatonic chords are a little more likely
-      const deg = (st.root - key.tonic + 12) % 12;
-      const scale = key.mode === 'major' ? MAJ_SCALE : MIN_SCALE;
-      const diat = scale.includes(deg) ? 0.03 : 0;
-      out[i] = (d * st.w + 0.12 * s.bc[st.root] + diat);
+      // the bass note says a lot about the chord; diatonic chords are a little more likely
+      let bt = 0.24 * s.bc[st.root];
+      for (let j = 1; j < st.tones.length; j++) bt += 0.05 * s.bc[st.tones[j]];
+      const diat = scale0.includes((st.root - key.tonic + 12) % 12) ? 0.03 : 0;
+      out[i] = d * st.w + bt + diat;
     }
-    out[NS - 1] = s.e < 0.02 ? 1.2 : 0.45;
     return out;
   });
+  // How strongly does the winning chord usually stand out in this recording? Busy mixes
+  // give small margins, so the switching threshold is scaled per song: otherwise a
+  // dense track would sit on one chord for a whole section.
+  const margins = emis.map((o) => {
+    const a = Array.from(o.subarray(0, NS - 1)).sort((p, q) => p - q);
+    return { top: a[a.length - 1], med: a[a.length >> 1] };
+  });
+  const S = Math.max(0.02, median(margins.map((m) => m.top - m.med)));
+  emis.forEach((o, t) => { o[NS - 1] = margins[t].med + (segs[t].e < eMed * 0.03 ? 3 * S : 0.25 * S); });
   // Viterbi
-  const beta = 14, switchCost = 2.2;
+  const beta = Math.max(6, Math.min(120, 4.2 / S)), switchCost = 2.2;
   let dp = new Float64Array(NS), bp = [];
   if (emis.length) for (let i = 0; i < NS; i++) dp[i] = beta * emis[0][i];
   for (let t = 1; t < emis.length; t++) {
@@ -414,7 +447,8 @@ export function analyze(input, sr, progress = () => {}) {
   const share = (v) => v / bandTotal;
   const hpTotal = hE + pE || 1;
   return {
-    version: 1,
+    version: 2,
+    tuning: Math.round(tuning * 100),
     duration,
     tempo: Math.round(bpm * 10) / 10,
     rhythmStrength: Math.max(0, Math.min(1, rhythmStrength)),
