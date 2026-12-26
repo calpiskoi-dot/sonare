@@ -3,6 +3,7 @@ import { getLyrics, lineIndexAt, clearLyrics, lyricsSettings } from './lyrics.js
 import { analyzeTrack, cachedAnalysis, loadAnalysis, clearAnalysis } from './analysis.js';
 import { getTrackFile } from './library.js';
 import { readTags } from './tags.js';
+import { openChordEditor } from './chord-edit.js';
 import { CHORD_TONES as INTERVALS } from './practice-core.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -22,8 +23,8 @@ async function renderLyrics(el, t, ctx) {
   const ly = await getLyrics(t);
   if (ctx.stale()) return;
   if (ly.none) {
-    el.innerHTML = `<div class="ins-empty"><b>가사를 찾지 못했어요</b>
-      <p>파일에 들어 있는 가사, 같은 폴더의 <span class="kbd">곡이름.lrc</span> 파일${lyricsSettings.online ? ', 온라인 가사 데이터베이스(LRCLIB)' : ''} 순서로 찾아요.${lyricsSettings.online ? '' : ' 설정에서 온라인 가사 검색을 켜면 더 많이 찾을 수 있어요.'}</p>
+    el.innerHTML = `<div class="ins-empty"><b>${ly.failed ? '가사 서버에 연결하지 못했어요' : '가사를 찾지 못했어요'}</b>
+      <p>${ly.failed ? '인터넷이 연결되면 다시 찾아볼게요. ' : ''}파일에 들어 있는 가사, 같은 폴더의 <span class="kbd">곡이름.lrc</span> 파일${lyricsSettings.online ? ', 온라인 가사 데이터베이스(LRCLIB)' : ''} 순서로 찾아요.${lyricsSettings.online ? '' : ' 설정에서 온라인 가사 검색을 켜면 더 많이 찾을 수 있어요.'}</p>
       <button class="btn ghost" data-ins="relyrics">${'다시 찾기'}</button></div>`;
     return;
   }
@@ -139,7 +140,7 @@ async function renderChords(el, t, ctx) {
       <div class="kb-wrap">${keyboardSvg(an.key.flats)}<div class="kb-legend"><span><i class="lg-bass"></i>왼손 베이스</span><span><i class="lg-hand"></i>오른손 코드</span></div></div>
     </div>
     <div class="chord-flow${ctx.live ? "" : " static"}" data-flow>${flow.map((c, i) => `<button class="fchip" data-fi="${i}" ${ctx.live ? `data-seekto="${c.start}"` : ''} style="--w:${Math.max(64, Math.min(200, (c.end - c.start) * 26))}px"><b>${esc(pretty(c.chord))}</b><small>${esc(c.roman)}</small><i></i></button>`).join('')}</div>
-    <div class="ins-src">자동 분석 결과라 실제 악보와 다를 수 있어요 · <button class="linkbtn" data-ins="reanalyze">다시 분석</button></div></div>`;
+    <div class="ins-src">자동 분석 결과라 실제 악보와 다를 수 있어요 · <button class="linkbtn" data-ins="editchord">코드 고치기</button> · <button class="linkbtn" data-ins="reanalyze">다시 분석</button></div></div>`;
   if (!ctx.live) {
     // static view: tap a chord to see it on the keyboard
     showChord(el, flow[0], an);
@@ -223,6 +224,11 @@ export function renderPanel(kind, el, t, opts = {}) {
     if (li && opts.seek) { opts.seek(+li.dataset.t); return; }
     const a = e.target.closest('[data-ins]');
     if (!a) return;
+    if (a.dataset.ins === 'editchord') {
+      const on = el.querySelector('.fchip.on');
+      const at = opts.live ? ctx.time() : el._flow[on ? +on.dataset.fi : 0]?.start || 0;
+      openChordEditor(t, at, () => { if (el.isConnected && el._track === t) renderPanel(kind, el, t, opts); });
+    }
     if (a.dataset.ins === 'reanalyze') { await clearAnalysis(t.id); renderPanel(kind, el, t, opts); }
     if (a.dataset.ins === 'relyrics') { await clearLyrics(t.id); renderPanel(kind, el, t, opts); }
   };

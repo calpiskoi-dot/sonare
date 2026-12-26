@@ -10,6 +10,8 @@ import {
 } from './player.js';
 import { renderPanel, updateLive, TABS, lyricsSettings } from './insights.js';
 import { openPractice, practicePage } from './practice.js';
+import { loadPracticeLog, clearLog } from './practice-log.js';
+import { downloadBackup, restoreBackup } from './backup.js';
 import { mountViz, kickViz, stopViz, paintBackdrop } from './viz.js';
 
 // ---------- helpers ----------
@@ -79,7 +81,18 @@ async function loadCover(el) {
   img.src = url;
   el.prepend(img);
 }
-function hydrate(root = document) { for (const el of root.querySelectorAll('.cover[data-art]')) if (!el.querySelector('img')) io.observe(el); }
+function hydrate(root = document) {
+  for (const el of root.querySelectorAll('.cover[data-art]')) if (!el.querySelector('img')) io.observe(el);
+  // cards, rows and links are plain elements: let Tab reach them (Enter is handled in the keydown listener)
+  for (const el of root.querySelectorAll('[data-act]:not(button):not([tabindex])')) { el.tabIndex = 0; if (el.dataset.act !== 'row' && el.dataset.act !== 'practice') el.setAttribute('role', 'link'); }
+}
+// Re-rendering replaces the elements, so put keyboard focus back on the one that had it
+function keepFocus(root, draw) {
+  const el = root.contains(document.activeElement) ? document.activeElement : null;
+  const attrs = el && ['act', 'key', 'id', 'i', 'href', 'list'].filter((k) => el.dataset[k] != null).map((k) => `[data-${k}="${CSS.escape(el.dataset[k])}"]`).join('');
+  draw();
+  if (attrs) root.querySelector(attrs)?.focus({ preventScroll: true });
+}
 
 // ---------- menus / popovers / modal / toast ----------
 let openPop = null;
@@ -183,10 +196,17 @@ function albumMenu(anchor, key) {
     { icon: 'artist', label: '아티스트로 이동', fn: () => go(`/artist/${enc(norm(splitArtists(a.albumArtist)[0] || a.albumArtist))}`) },
   ]);
 }
-function trackMenu(anchor, id) {
+function trackMenu(anchor, id, pos = -1) {
   const t = lib.tracks.get(id);
   if (!t) return;
+  const pl = pos >= 0 && lib.playlists.find((p) => p.id === parseHash().arg);
+  const size = pl && state.plPos.length;
   menu(anchor, [
+    ...(pl ? [
+      { icon: 'close', label: '이 플레이리스트에서 빼기', fn: () => removeFromPlaylist(pl, pos) },
+      ...(pos > 0 ? [{ icon: 'up', label: '위로 옮기기', fn: () => moveInPlaylist(pl, pos, pos - 1) }] : []),
+      ...(pos < size - 1 ? [{ icon: 'down', label: '아래로 옮기기', fn: () => moveInPlaylist(pl, pos, pos + 1) }] : []),
+      '-'] : []),
     { icon: 'play', label: '지금 재생', fn: () => playTracks([id], 0, { shuffle: false }) },
     { icon: 'playNext', label: '다음에 재생', fn: () => { playNext([id]); toast('다음 곡으로 추가했습니다'); } },
     { icon: 'addQueue', label: '대기열에 추가', fn: () => { addToQueue([id]); toast('대기열에 추가했습니다'); } },
@@ -202,6 +222,18 @@ function trackMenu(anchor, id) {
     { icon: 'piano', label: '피아노 연습', fn: () => openPractice(id) },
     { icon: 'info', label: '파일 정보', fn: () => showInfo(t) },
   ]);
+}
+// Positions on screen skip tracks that are missing from the library; state.plPos has their real places.
+async function removeFromPlaylist(p, pos) {
+  p.tracks.splice(state.plPos[pos], 1);
+  await savePlaylist(p);
+  toast(`'${p.name}'에서 뺐습니다`);
+}
+async function moveInPlaylist(p, from, to) {
+  if (from === to) return;
+  const a = state.plPos[from], b = state.plPos[to];
+  p.tracks.splice(b, 0, p.tracks.splice(a, 1)[0]);
+  await savePlaylist(p);
 }
 function showInfo(t) {
   const m = $('#modal');
@@ -242,14 +274,14 @@ function playingMark(id) {
 function trackRow(t, i, list, opts = {}) {
   const mark = playingMark(t.id);
   const num = opts.num === 'track' ? (t.trackNo || '') : i + 1;
-  return `<div class="trow ${player.current?.id === t.id ? 'playing' : ''}" data-act="${opts.act || 'row'}" data-list="${list}" data-i="${i}" data-id="${esc(t.id)}" ${opts.style ? `style="${opts.style}"` : ''}>
+  return `<div class="trow ${player.current?.id === t.id ? 'playing' : ''}" data-act="${opts.act || 'row'}" data-list="${list}" data-i="${i}" data-id="${esc(t.id)}" ${opts.reorder ? `draggable="true" data-pi="${i}"` : ''} ${opts.style ? `style="${opts.style}"` : ''}>
     <div class="t-num">${mark || `<span class="n">${num}</span>`}<button class="iconbtn sm play-i" data-act="${opts.act || 'play-row'}" data-list="${list}" data-i="${i}" data-id="${esc(t.id)}" aria-label="${opts.act ? '연습 시작' : '재생'}">${icon('play')}</button></div>
     <div class="t-main">${opts.cover ? coverHtml(t.albumKey, t.album, 'mini-cover') : ''}<div class="t-text"><div class="t-title">${esc(t.title)}</div>
       ${opts.sub !== false ? `<div class="t-sub">${esc(t.artist)}${opts.cover && opts.compact ? ` · ${esc(t.album)}` : ''}</div>` : ''}</div></div>
     ${opts.album !== false ? `<div class="t-col t-album link" data-act="nav" data-href="/album/${enc(t.albumKey)}">${esc(t.album)}</div>` : ''}
     <div class="t-fmt">${esc(fmtTrackFormat(t))}</div>
     <div class="t-dur">${fmtTime(t.duration)}</div>
-    <div class="t-act"><button class="iconbtn sm fav-btn ${t.fav ? 'on' : ''}" data-act="fav-track" data-id="${esc(t.id)}" aria-label="즐겨찾기">${icon(t.fav ? 'heartFill' : 'heart')}</button><button class="iconbtn sm" data-act="track-menu" data-id="${esc(t.id)}" aria-label="더 보기">${icon('more')}</button></div>
+    <div class="t-act"><button class="iconbtn sm fav-btn ${t.fav ? 'on' : ''}" data-act="fav-track" data-id="${esc(t.id)}" aria-label="즐겨찾기">${icon(t.fav ? 'heartFill' : 'heart')}</button><button class="iconbtn sm" data-act="track-menu" data-id="${esc(t.id)}" ${opts.reorder ? `data-pos="${i}"` : ''} aria-label="더 보기">${icon('more')}</button></div>
   </div>`;
 }
 function trackList(tracks, list, opts = {}) {
@@ -438,8 +470,7 @@ function renderVList() {
     const t = lib.tracks.get(ids[i]);
     if (t) html += trackRow(t, i, box.dataset.vlist, { cover: true, style: `top:${i * 52}px` });
   }
-  box.innerHTML = html;
-  hydrate(box);
+  keepFocus(box, () => { box.innerHTML = html; hydrate(box); });
 }
 
 function groupCards(items, href, emptyMsg) {
@@ -503,12 +534,13 @@ views.playlists = () => {
 views.playlist = (q, id) => {
   const p = lib.playlists.find((x) => x.id === id);
   if (!p) return notFound();
-  const ts = p.tracks.map((tid) => lib.tracks.get(tid)).filter(Boolean);
+  state.plPos = p.tracks.map((tid, i) => (lib.tracks.has(tid) ? i : -1)).filter((i) => i >= 0);
+  const ts = state.plPos.map((i) => lib.tracks.get(p.tracks[i]));
   return `<div class="page"><div class="hero"><div class="hero-bg" data-bg="${esc(ts[0]?.albumKey || '')}"></div><div class="hero-inner">
     <div class="cover" style="display:grid;grid-template-columns:1fr 1fr">${[...new Set(ts.map((t) => t.albumKey))].slice(0, 4).map((k) => coverHtml(k, '')).join('') || '<div class="ph">♪</div>'}</div>
     <div class="hero-text"><div class="hero-kicker">플레이리스트</div><h1 class="hero-title">${esc(p.name)}</h1><div class="hero-meta"><span>${ts.length}곡</span><span class="dot"></span><span>${fmtLong(ts.reduce((s, t) => s + (t.duration || 0), 0))}</span></div>
     ${playButtons('playlist', `<button class="iconbtn" data-act="playlist-menu" data-id="${p.id}" aria-label="더 보기">${icon('more')}</button>`)}</div></div></div>
-    ${ts.length ? trackList(ts, 'playlist', { cover: true }) : '<p class="muted">비어 있는 플레이리스트입니다.</p>'}</div>`;
+    ${ts.length ? trackList(ts, 'playlist', { cover: true, reorder: true }) : '<p class="muted">비어 있는 플레이리스트입니다.</p>'}</div>`;
 };
 views.favorites = () => {
   const albums = [...lib.albums.values()].filter((a) => a.fav);
@@ -528,7 +560,7 @@ views.history = () => {
 };
 
 views.practice = () => {
-  const { list, html } = practicePage();
+  const { list, html } = practicePage(ago);
   return html(trackList(list, 'practice', { cover: true, album: false, compact: true, act: 'practice' }));
 };
 
@@ -598,6 +630,10 @@ views.settings = () => {
     <div class="set-group"><div class="set-row"><div class="sr-desc" style="line-height:2.1">
       <span class="kbd">Space</span> 재생/일시정지 · <span class="kbd">←</span> <span class="kbd">→</span> 10초 이동 · <span class="kbd">Shift</span>+<span class="kbd">←</span>/<span class="kbd">→</span> 이전/다음 곡 · <span class="kbd">↑</span> <span class="kbd">↓</span> 볼륨 · <span class="kbd">/</span> 검색 · <span class="kbd">F</span> 지금 재생 화면 · <span class="kbd">Q</span> 대기열 · <span class="kbd">L</span> 가사 · <span class="kbd">C</span> 코드 · <span class="kbd">P</span> 피아노 연습 · <span class="kbd">Esc</span> 닫기</div></div></div>
 
+    <div class="section-title">백업</div>
+    <div class="set-group"><div class="set-row"><div class="sr-text"><div class="sr-title">내 기록 백업</div><div class="sr-desc">즐겨찾기, 태그, 플레이리스트, 재생 기록, 고친 코드, 연습 기록을 파일 하나로 저장합니다. 음악 파일은 들어가지 않습니다. 복원하면 지금 기록에 합쳐집니다.<br>${+localStorage.getItem('sonare.lastBackup') ? `마지막 백업: ${ago(+localStorage.getItem('sonare.lastBackup'))}` : '아직 백업하지 않았습니다.'}</div></div>
+      <div class="btn-row"><button class="btn" data-act="backup">백업 저장</button><button class="btn ghost" data-act="restore">복원</button></div></div></div>
+
     <div class="section-title">저장공간</div>
     <div class="set-group"><div class="set-row"><div class="sr-text"><div class="sr-desc" data-storage>계산 중…</div></div><button class="btn danger" data-act="clear-all">${icon('trash')}라이브러리 초기화</button></div></div>
   </div>`;
@@ -623,8 +659,8 @@ function render(keepScroll = false) {
   const prevPath = currentPath;
   currentPath = r.path;
   const top = keepScroll ? view.scrollTop : state.scroll[r.path] || 0;
-  view.innerHTML = fn(r.q, r.arg);
-  hydrate(view);
+  if (keepScroll) keepFocus(view, () => { view.innerHTML = fn(r.q, r.arg); hydrate(view); });
+  else { view.innerHTML = fn(r.q, r.arg); hydrate(view); }
   hydrateBgs(view);
   view.scrollTop = prevPath === r.path || keepScroll ? top : (navTypeBack ? top : 0);
   navTypeBack = false;
@@ -646,13 +682,15 @@ async function hydrateBgs(root) {
     if (url) el.style.backgroundImage = `url("${url}")`;
   }
 }
+// Ask the browser not to clear the library when disk space runs low
+function protectStorage() { navigator.storage?.persist?.().catch(() => {}); }
 async function updateStorage() {
   const el = $('[data-storage]');
   if (!el || !navigator.storage?.estimate) { if (el) el.textContent = ''; return; }
   const e = await navigator.storage.estimate();
   const mb = (x) => (x / 1048576).toFixed(0) + 'MB';
   el.textContent = `앱 저장공간 ${mb(e.usage || 0)} 사용 중 (가능 ${mb(e.quota || 0)}). 폴더 연결 방식은 음악 파일을 복사하지 않습니다.`;
-  if (navigator.storage.persist) navigator.storage.persist();
+  protectStorage();
 }
 
 // ---------- re-render on data change (preserving scroll) ----------
@@ -777,6 +815,7 @@ function bindSeek(bar) {
 
 // ---------- queue panel ----------
 let queueOpen = false;
+let queueLimit = 100; // long queues are drawn in portions
 function renderQueue() {
   const p = $('#queuePanel');
   p.classList.toggle('open', queueOpen);
@@ -794,26 +833,60 @@ function renderQueue() {
   };
   const past = q.slice(Math.max(0, player.index - 3), player.index).map((id, k) => item(id, Math.max(0, player.index - 3) + k)).join('');
   const upEnd = rf > player.index ? rf : q.length;
-  const up = q.slice(player.index + 1, upEnd).map((id, k) => item(id, player.index + 1 + k)).join('');
-  const radio = rf > player.index ? q.slice(rf).map((id, k) => item(id, rf + k)).join('') : '';
+  const more = Math.max(0, upEnd - player.index - 1 - queueLimit);
+  const up = q.slice(player.index + 1, upEnd - more).map((id, k) => item(id, player.index + 1 + k)).join('');
+  const radio = rf > player.index && !more ? q.slice(rf).map((id, k) => item(id, rf + k)).join('') : '';
   const remaining = q.slice(player.index + 1).reduce((s, id) => s + (lib.tracks.get(id)?.duration || 0), 0);
+  const top = $('.qp-body', p)?.scrollTop || 0;
   p.innerHTML = `<div class="qp-head"><h3>대기열</h3><button class="iconbtn sm" data-act="q-clear" title="대기열 비우기">${icon('trash')}</button><button class="iconbtn sm" data-act="queue" aria-label="닫기">${icon('close')}</button></div>
     <div class="qp-body scroll">
       ${!q.length ? '<p class="muted" style="padding:10px">대기열이 비어 있습니다.</p>' : ''}
       ${past ? `<div class="q-label">이전 곡</div>${past}` : ''}
       ${player.current ? `<div class="q-label">지금 재생 중</div>${item(q[player.index], player.index)}` : ''}
       ${up ? `<div class="q-label">다음 곡 · ${fmtLong(remaining)}</div>${up}` : ''}
+      ${more ? `<button class="q-more" data-act="q-more">${fmtNum(more)}곡 더 있음</button>` : ''}
       ${radio ? `<div class="q-label">${icon('radio')} 라디오가 고른 곡</div>${radio}` : ''}
-      ${player.radio && !radio && player.current ? `<div class="q-label">${icon('radio')} 대기열이 끝나면 라디오가 이어서 재생합니다</div>` : ''}
+      ${player.radio && !radio && !more && player.current ? `<div class="q-label">${icon('radio')} 대기열이 끝나면 라디오가 이어서 재생합니다</div>` : ''}
     </div>`;
   hydrate(p);
+  const body = $('.qp-body', p);
+  body.scrollTop = top;
+  const rest = $('.q-more', p);
+  if (rest) body.onscroll = () => { if (body.scrollTop + body.clientHeight > rest.offsetTop - 600) { body.onscroll = null; showMoreQueue(); } };
 }
-// drag & drop reorder
-let dragFrom = -1;
-document.addEventListener('dragstart', (e) => { const it = e.target.closest?.('[data-qi]'); if (it) { dragFrom = +it.dataset.qi; it.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; } });
-document.addEventListener('dragover', (e) => { const it = e.target.closest?.('[data-qi]'); if (it && dragFrom >= 0) { e.preventDefault(); $$('.drop-before').forEach((x) => x.classList.remove('drop-before')); it.classList.add('drop-before'); } });
-document.addEventListener('drop', (e) => { const it = e.target.closest?.('[data-qi]'); if (it && dragFrom >= 0) { e.preventDefault(); const to = +it.dataset.qi; moveInQueue(dragFrom, dragFrom < to ? to - 1 : to); } dragFrom = -1; });
-document.addEventListener('dragend', () => { dragFrom = -1; $$('.dragging,.drop-before').forEach((x) => x.classList.remove('dragging', 'drop-before')); });
+function showMoreQueue() { queueLimit += 200; renderQueue(); }
+// drag & drop reorder: queue items (data-qi) and playlist rows (data-pi)
+let drag = null;
+const dropTarget = (e) => { const it = drag && e.target.closest?.(`[data-${drag.kind}]`); return it || null; };
+document.addEventListener('dragstart', (e) => {
+  const it = e.target.closest?.('[data-qi],[data-pi]');
+  if (!it) return;
+  const kind = it.dataset.qi != null ? 'qi' : 'pi';
+  drag = { kind, from: +it.dataset[kind] };
+  it.classList.add('dragging');
+  e.dataTransfer.effectAllowed = 'move';
+});
+document.addEventListener('dragover', (e) => {
+  const it = dropTarget(e);
+  if (!it) return;
+  e.preventDefault();
+  $$('.drop-before,.drop-after').forEach((x) => x.classList.remove('drop-before', 'drop-after'));
+  const r = it.getBoundingClientRect();
+  it.classList.add(e.clientY > r.top + r.height / 2 ? 'drop-after' : 'drop-before');
+});
+document.addEventListener('drop', (e) => {
+  const it = dropTarget(e);
+  if (it) {
+    e.preventDefault();
+    const { kind, from } = drag, r = it.getBoundingClientRect();
+    let to = +it.dataset[kind] + (e.clientY > r.top + r.height / 2 ? 1 : 0);
+    if (from < to) to--;
+    if (kind === 'qi') moveInQueue(from, to);
+    else { const p = lib.playlists.find((x) => x.id === parseHash().arg); if (p) moveInPlaylist(p, from, to); }
+  }
+  drag = null;
+});
+document.addEventListener('dragend', () => { drag = null; $$('.dragging,.drop-before,.drop-after').forEach((x) => x.classList.remove('dragging', 'drop-before', 'drop-after')); });
 
 // ---------- now playing overlay ----------
 let npOpen = false;
@@ -851,6 +924,7 @@ function renderNP(force = false) {
   bindSeek($('#npBar'));
   if (t) artUrl(t.albumKey).then((u) => { if (u) { $('#npCover').innerHTML = `<img src="${u}" alt="">`; paintBackdrop($('#npBg'), u); } });
   if (panel) renderPanel(npTab, $('#npPanel'), t, { live: true, time: () => player.time, seek });
+  hydrate(np);
   patchNP();
   updateTime();
   mountViz($('#viz'));
@@ -924,7 +998,9 @@ async function runImport(fn, rethrowBlocked = false) {
   try {
     const before = lib.tracks.size;
     await fn(progress);
-    toast(`${fmtNum(lib.tracks.size - before)}곡을 추가했습니다`);
+    protectStorage();
+    const added = lib.tracks.size - before;
+    toast(added > 0 ? `${fmtNum(added)}곡을 추가했습니다` : added < 0 ? `라이브러리를 새로 고쳤습니다. ${fmtNum(-added)}곡이 빠졌습니다` : '라이브러리를 새로 고쳤습니다');
     if (location.hash.includes('settings') === false) go('/home');
   } catch (e) {
     bar.classList.remove('show');
@@ -950,7 +1026,7 @@ const actions = {
   'open-album': (el) => go(`/album/${enc(el.dataset.key)}`),
   'play-album': (el) => { const a = lib.albums.get(el.dataset.key); if (a) playTracks(a.tracks.map((t) => t.id), 0, { shuffle: false }); },
   'album-menu': (el) => albumMenu(el, el.dataset.key),
-  'track-menu': (el) => trackMenu(el, el.dataset.id),
+  'track-menu': (el) => trackMenu(el, el.dataset.id, +(el.dataset.pos ?? -1)),
   'play-row': (el) => playTracks(state.lists[el.dataset.list], +el.dataset.i, { shuffle: false }),
   row: (el, e) => { if (e.detail >= 2 || matchMedia('(pointer: coarse)').matches) playTracks(state.lists[el.dataset.list], +el.dataset.i, { shuffle: false }); },
   'play-list': (el) => playTracks(state.lists[el.dataset.list] || [], 0, { shuffle: false }),
@@ -974,10 +1050,11 @@ const actions = {
   repeat: () => { cycleRepeat(); toast({ off: '반복 끔', all: '전체 반복', one: '한 곡 반복' }[player.repeat]); },
   radio: () => { setRadio(!player.radio); toast(player.radio ? '라디오 켜짐: 대기열이 끝나면 비슷한 곡을 이어서 재생합니다' : '라디오 꺼짐'); },
   mute: () => toggleMute(),
-  queue: () => { queueOpen = !queueOpen; if (queueOpen && npOpen && innerWidth > 820) { npOpen = false; renderNP(); } renderQueue(); },
+  queue: () => { queueOpen = !queueOpen; queueLimit = 100; if (queueOpen && npOpen && innerWidth > 820) { npOpen = false; renderNP(); } renderQueue(); },
   'q-jump': (el, e) => { if (!e.target.closest('[data-act="q-remove"]')) jumpTo(+el.dataset.i); },
   'q-remove': (el) => removeFromQueue(+el.dataset.i),
   'q-clear': () => clearQueue(),
+  'q-more': () => showMoreQueue(),
   'signal-path': (el) => showSignalPath(el),
   'zone-menu': (el) => showZones(el),
   'add-dir': async () => {
@@ -988,8 +1065,24 @@ const actions = {
   'add-files': () => pickFiles(false),
   'add-demo': () => runImport(() => addDemo()),
   rescan: (el) => { const r = lib.roots.find((x) => x.id === el.dataset.id); if (r) runImport((p) => scanRoot(r, p)); },
-  'remove-root': async (el) => { if (await confirmDialog('라이브러리에서 제거', '이 위치의 곡을 라이브러리에서 제거합니다. 원본 파일은 지워지지 않습니다.', '제거')) await removeRoot(el.dataset.id); },
-  'clear-all': async () => { if (await confirmDialog('라이브러리 초기화', '모든 곡, 플레이리스트, 앱에 복사한 파일을 지웁니다. 원본 폴더의 파일은 그대로 남습니다.', '초기화')) { await clearAll(); go('/home'); } },
+  'remove-root': async (el) => { if (await confirmDialog('라이브러리에서 제거', '이 위치의 곡을 라이브러리에서 제거합니다. 원본 파일은 지워지지 않고, 같은 곡을 다시 가져오면 즐겨찾기와 재생 기록이 돌아옵니다.', '제거')) await removeRoot(el.dataset.id); },
+  'clear-all': async () => { if (await confirmDialog('라이브러리 초기화', '모든 곡, 플레이리스트, 즐겨찾기, 연습 기록, 앱에 복사한 파일을 지웁니다. 원본 폴더의 파일은 그대로 남습니다.', '초기화')) { await clearAll(); clearLog(); go('/home'); } },
+  backup: async () => {
+    try { await downloadBackup(); render(true); } catch (e) { if (e.name !== 'AbortError') toast('백업 파일을 만들지 못했습니다'); }
+  },
+  restore: () => {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = '.json,application/json';
+    inp.onchange = async () => {
+      if (!inp.files.length) return;
+      try {
+        const { matched, waiting } = await restoreBackup(inp.files[0]);
+        toast(`${fmtNum(matched)}곡의 기록을 복원했습니다${waiting ? ` · ${fmtNum(waiting)}곡은 음악을 가져오면 이어집니다` : ''}`);
+      } catch (e) { toast(e.message || '복원하지 못했습니다'); }
+    };
+    inp.click();
+  },
   'new-playlist': async () => { const n = await promptDialog('새 플레이리스트', '', '이름'); if (n) { const p = await createPlaylist(n); go(`/playlist/${p.id}`); } },
   'playlist-menu': (el) => {
     const p = lib.playlists.find((x) => x.id === el.dataset.id);
@@ -1021,7 +1114,7 @@ document.addEventListener('click', (e) => {
 document.addEventListener('contextmenu', (e) => {
   const row = e.target.closest('[data-act="row"]');
   const card = e.target.closest('[data-act="open-album"]');
-  if (row) { e.preventDefault(); trackMenu({ x: e.clientX, y: e.clientY }, row.dataset.id); }
+  if (row) { e.preventDefault(); trackMenu({ x: e.clientX, y: e.clientY }, row.dataset.id, +(row.dataset.pi ?? -1)); }
   else if (card) { e.preventDefault(); albumMenu({ x: e.clientX, y: e.clientY }, card.dataset.key); }
 });
 document.addEventListener('change', (e) => {
@@ -1063,12 +1156,20 @@ function onSearchInput() {
 document.addEventListener('keydown', (e) => {
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) && document.activeElement.type !== 'range';
   if (e.key === 'Escape') {
-    if ($('#modal').classList.contains('open')) return;
+    if ($('#modal').classList.contains('open')) { $('#modal [data-x]')?.click(); return; }
     if (openPop) closePop(); else if (npOpen) { npOpen = false; renderNP(); } else if (queueOpen) { queueOpen = false; renderQueue(); } else if (typing) document.activeElement.blur();
     return;
   }
   if (typing || e.metaKey || e.ctrlKey || e.altKey) {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#search').focus(); }
+    return;
+  }
+  if (e.key === 'Enter') {
+    const el = e.target.closest?.('[data-act]:not(button)');
+    if (!el || el !== e.target) return;
+    e.preventDefault();
+    if (el.dataset.act === 'row') playTracks(state.lists[el.dataset.list], +el.dataset.i, { shuffle: false });
+    else el.click();
     return;
   }
   switch (e.key) {
@@ -1152,12 +1253,14 @@ async function boot() {
   $('#view').addEventListener('scroll', onScroll, { passive: true });
   $('#search').addEventListener('input', onSearchInput);
   bindSeek($('[data-seek]'));
-  await loadLibrary();
+  await Promise.all([loadLibrary(), loadPracticeLog()]);
+  addEventListener('sonare:practice-closed', () => { if (parseHash().name === 'practice') render(true); });
   updateSidebar();
   initPlayer();
   render();
   updateNowbar();
   $('#vol').value = player.volume;
+  hydrate($('#nowbar'));
   // re-check folder permission lazily (Chromium asks again after restart)
   for (const r of lib.roots) if (r.kind === 'handle') ensurePermission(r, false);
   try {

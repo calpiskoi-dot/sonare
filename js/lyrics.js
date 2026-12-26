@@ -3,6 +3,7 @@ import { db } from './db.js';
 import { getTrackFile, getSiblingText } from './library.js';
 import { readTags } from './tags.js';
 
+const RECHECK = 7 * 86400000; // look again for lyrics that weren't online a week ago
 const mem = new Map();
 export const lyricsSettings = {
   get online() { return localStorage.getItem('sonare.onlineLyrics') !== 'off'; },
@@ -61,6 +62,7 @@ async function fromLrclib(t) {
   const base = 'https://lrclib.net/api';
   const artist = (t.artist || '').split(/,|&| feat\.? /i)[0].trim();
   const q = new URLSearchParams({ track_name: t.title || '', artist_name: artist });
+  const down = (r) => r.status >= 500 || r.status === 429;
   const pick = (r) => (r?.syncedLyrics ? parseLrc(r.syncedLyrics) : r?.plainLyrics ? parseLrc(r.plainLyrics) : null);
   try {
     const full = new URLSearchParams(q);
@@ -68,29 +70,32 @@ async function fromLrclib(t) {
     if (t.duration) full.set('duration', Math.round(t.duration));
     let r = await fetch(`${base}/get?${full}`);
     if (r.ok) { const got = pick(await r.json()); if (got) return { ...got, source: 'LRCLIB' }; }
+    else if (down(r)) return { failed: true };
     r = await fetch(`${base}/search?${q}`);
-    if (!r.ok) return null;
+    if (!r.ok) return down(r) ? { failed: true } : null;
     const list = await r.json();
     if (!Array.isArray(list) || !list.length) return null;
     list.sort((a, b) => (b.syncedLyrics ? 1 : 0) - (a.syncedLyrics ? 1 : 0) || Math.abs((a.duration || 0) - t.duration) - Math.abs((b.duration || 0) - t.duration));
     const best = list.find((x) => !t.duration || !x.duration || Math.abs(x.duration - t.duration) < 6) || null;
     const got = pick(best);
     return got ? { ...got, source: 'LRCLIB' } : null;
-  } catch { return null; }
+  } catch { return { failed: true }; } // offline or the server is down: not the same as "no lyrics"
 }
 
 // returns { synced, lines:[{t,text}], source } or { none: true }
 export async function getLyrics(t, { force = false } = {}) {
   if (!force && mem.has(t.id)) return mem.get(t.id);
   if (!force) {
-    try { const c = await db.get('kv', 'lyr:' + t.id); if (c) { mem.set(t.id, c); return c; } } catch { /* ignore */ }
+    try { const c = await db.get('kv', 'lyr:' + t.id); if (c && !(c.none && Date.now() - (c.at || 0) > RECHECK)) { mem.set(t.id, c); return c; } } catch { /* ignore */ }
   }
   let res = null;
   if (t.demoLyrics) res = { ...parseLrc(t.demoLyrics), source: '데모' };
   if (!res) { const e = await fromEmbedded(t); if (e) res = { ...e, source: '파일 태그' }; }
   if (!res?.synced) { const s = await fromSidecar(t); if (s && (!res || s.synced)) res = { ...s, source: '.lrc 파일' }; }
-  if (!res?.synced) { const o = await fromLrclib(t); if (o && (!res || o.synced)) res = o; }
-  const out = res || { none: true, checkedOnline: lyricsSettings.online };
+  let failed = false;
+  if (!res?.synced) { const o = await fromLrclib(t); failed = !!o?.failed; if (o && !failed && (!res || o.synced)) res = o; }
+  if (failed) return res || { none: true, failed }; // not cached, so the next look tries again
+  const out = res || { none: true, checkedOnline: lyricsSettings.online, at: Date.now() };
   mem.set(t.id, out);
   // don't cache a miss for long if online lookup was off (user may turn it on)
   if (!out.none || out.checkedOnline) db.put('kv', out, 'lyr:' + t.id).catch(() => {});

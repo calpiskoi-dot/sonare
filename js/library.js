@@ -1,6 +1,7 @@
 // Library: import, persistence, derived indexes (albums, artists, genres, composers, tags).
 import { db } from './db.js';
 import { readTags, isAudioName } from './tags.js';
+import { toRecord, applyRecord, RecordMatcher } from './records.js';
 import { demoTracks, demoAudioFile, demoCover } from './demo.js';
 
 const listeners = new Set();
@@ -162,7 +163,17 @@ async function* walk(dir, prefix = '') {
 
 const COVER_NAMES = /^(cover|folder|front|album|albumart|artwork)[^/]*\.(jpe?g|png|webp)$/i;
 
-async function ingest(entries, rootId, progress) {
+// Tracks that left the library are remembered here, so their favourites, plays and playlist places
+// come back when the same music shows up again (moved file, re-added folder, restored backup).
+const loadLost = async () => (await db.get('kv', 'lost')) || [];
+async function rememberLost(records) {
+  const all = new Map((await loadLost()).map((r) => [r.id, r]));
+  for (const r of records) all.set(r.id, r);
+  await db.put('kv', [...all.values()], 'lost');
+}
+
+async function ingest(entries, rootId, progress, { complete = false } = {}) {
+  // complete: entries is everything under this root, so files missing from it have moved or gone
   // entries: [{path, getFile: async () => File, copyBlob: bool}]
   const existing = new Map([...lib.tracks.values()].filter((t) => t.root === rootId).map((t) => [t.path, t]));
   const covers = new Map(); // dir -> getFile
@@ -173,6 +184,10 @@ async function ingest(entries, rootId, progress) {
     else if (isAudioName(name)) audio.push(e);
   }
   const seen = new Set();
+  const present = new Set(audio.map((e) => e.path));
+  const moved = new RecordMatcher(complete ? [...existing.values()].filter((t) => !present.has(t.path)) : []);
+  const lost = new RecordMatcher(await loadLost());
+  const revived = new Set(), foundAgain = new Set();
   const batch = [];
   const artDone = new Set();
   let i = 0;
@@ -186,10 +201,9 @@ async function ingest(entries, rootId, progress) {
       const old = existing.get(e.path);
       if (old && old.size === file.size && old.mtime === file.lastModified) continue;
       const m = await readTags(file, e.path);
-      const id = rootId + ':' + e.path;
       const t = {
         ...(old || {}),
-        id, root: rootId, path: e.path, size: file.size, mtime: file.lastModified,
+        id: old?.id, root: rootId, path: e.path, size: file.size, mtime: file.lastModified,
         title: m.title, artist: m.artist || '알 수 없는 아티스트', albumArtist: m.albumArtist || '', album: m.album || '알 수 없는 앨범',
         trackNo: m.trackNo || null, discNo: m.discNo || null, year: m.year || null, genres: m.genres || [], composer: m.composer || '',
         duration: m.duration || 0, codec: m.codec, sampleRate: m.sampleRate || null, bitDepth: m.bitDepth || null,
@@ -197,6 +211,16 @@ async function ingest(entries, rootId, progress) {
         addedAt: old?.addedAt || now, plays: old?.plays || 0, lastPlayed: old?.lastPlayed || 0, fav: old?.fav || false,
         tags: old?.tags || [], albumTags: old?.albumTags || [], albumFav: old?.albumFav || false,
       };
+      if (!old) {
+        const before = moved.take(t);
+        const rec = before || lost.take(t);
+        if (rec) applyRecord(t, rec);
+        // keeping the id keeps playlists, history, lyrics and chord edits attached
+        const free = (id) => !lib.tracks.has(id);
+        if (rec && (before || free(rec.id))) { t.id = rec.id; (before ? revived : foundAgain).add(rec.id); }
+        else { t.id = rootId + ':' + e.path; while (!free(t.id)) t.id += '~'; }
+      }
+      const id = t.id;
       t.albumKey = albumKeyFor(t);
       if (!artDone.has(t.albumKey)) {
         let blob = null;
@@ -211,7 +235,9 @@ async function ingest(entries, rootId, progress) {
     } catch (err) { console.warn('import failed', e.path, err); }
   }
   if (batch.length) await db.putMany('tracks', batch);
-  return { seen, existing, count: audio.length };
+  if (foundAgain.size) await db.put('kv', (await loadLost()).filter((r) => !foundAgain.has(r.id)), 'lost');
+  const gone = complete ? [...existing.values()].filter((t) => !seen.has(t.path) && !revived.has(t.id)) : [];
+  return { gone };
 }
 
 export async function addDirectory(progress) {
@@ -236,9 +262,8 @@ export async function scanRoot(root, progress) {
   progress?.(0, 0, '파일 목록을 읽는 중…');
   const entries = [];
   for await (const e of walk(root.handle)) entries.push({ path: e.path, getFile: () => e.handle.getFile() });
-  const { seen, existing } = await ingest(entries, root.id, progress);
-  const gone = [...existing.keys()].filter((p) => !seen.has(p)).map((p) => existing.get(p).id);
-  if (gone.length) { await db.delMany('tracks', gone); gone.forEach((g) => lib.tracks.delete(g)); }
+  const { gone } = await ingest(entries, root.id, progress, { complete: true });
+  if (gone.length) await forget(gone);
   derive(); emit('import');
 }
 
@@ -264,11 +289,17 @@ export async function addFiles(fileList, progress) {
   derive(); emit('import');
 }
 
-export async function removeRoot(rootId) {
-  const ids = [...lib.tracks.values()].filter((t) => t.root === rootId).map((t) => t.id);
+async function forget(tracks) {
+  const ids = tracks.map((t) => t.id);
+  await rememberLost(tracks.map(toRecord));
   await db.delMany('tracks', ids);
-  await db.delMany('blobs', ids);
   ids.forEach((id) => lib.tracks.delete(id));
+}
+
+export async function removeRoot(rootId) {
+  const tracks = [...lib.tracks.values()].filter((t) => t.root === rootId);
+  await forget(tracks);
+  await db.delMany('blobs', tracks.map((t) => t.id));
   await db.del('roots', rootId);
   lib.roots = lib.roots.filter((r) => r.id !== rootId);
   derive(); emit('import');
@@ -285,7 +316,12 @@ export async function addDemo() {
   const root = { id: 'demo', name: '데모 라이브러리', kind: 'demo', added: Date.now() };
   await db.put('roots', root); lib.roots = lib.roots.filter((r) => r.id !== 'demo').concat(root);
   const tracks = demoTracks();
-  for (const t of tracks) t.albumKey = albumKeyFor(t);
+  const lost = new Map((await loadLost()).map((r) => [r.id, r]));
+  for (const t of tracks) {
+    t.albumKey = albumKeyFor(t);
+    const rec = lib.tracks.get(t.id) || lost.get(t.id);
+    if (rec) applyRecord(t, rec);
+  }
   const albums = new Map(tracks.map((t) => [t.albumKey, t]));
   for (const [key, t] of albums) await saveArt(key, await demoCover(t.coverSeed, t.album, t.albumArtist || t.artist));
   await db.putMany('tracks', tracks);
@@ -352,6 +388,47 @@ export function markPlayed(t) {
   const a = lib.albums.get(t.albumKey);
   if (a) { a.lastPlayed = t.lastPlayed; a.plays++; }
   emit('played');
+}
+
+// ---------- backup ----------
+export async function exportRecords() {
+  const lost = (await loadLost()).filter((r) => !lib.tracks.has(r.id));
+  return { tracks: [...[...lib.tracks.values()].map(toRecord), ...lost], artistFavs: [...lib.artistFavs], playlists: lib.playlists };
+}
+/** Merges records into the library. Returns a function that maps a backed-up track id to the one used here. */
+export async function importRecords({ tracks, artistFavs, playlists }) {
+  const ids = new Map();
+  const matcher = new RecordMatcher(tracks);
+  const changed = [];
+  for (const t of lib.tracks.values()) {
+    const rec = matcher.left.get(t.id)?.title === t.title ? matcher.left.get(t.id) : matcher.take(t);
+    if (!rec) continue;
+    matcher.left.delete(rec.id);
+    ids.set(rec.id, t.id);
+    changed.push(applyRecord(t, rec));
+  }
+  // music that isn't here yet gets its records when it is imported; don't let it claim another track's id
+  const waiting = matcher.rest.map((r) => {
+    let id = r.id;
+    while (lib.tracks.has(id)) id += '~';
+    ids.set(r.id, id);
+    return { ...r, id };
+  });
+  await rememberLost(waiting);
+  await db.putMany('tracks', changed);
+  const mapId = (id) => ids.get(id) || id;
+  for (const p of playlists) {
+    const mine = lib.playlists.find((x) => x.id === p.id);
+    const songs = p.tracks.map(mapId);
+    if (mine) mine.tracks.push(...songs.filter((id) => !mine.tracks.includes(id)));
+    else lib.playlists.push({ ...p, tracks: songs });
+  }
+  lib.playlists.sort((a, b) => a.created - b.created);
+  await db.putMany('playlists', lib.playlists);
+  for (const k of artistFavs) lib.artistFavs.add(k);
+  await db.put('kv', [...lib.artistFavs], 'artistFavs');
+  derive(); emit('import');
+  return { mapId, matched: changed.length, waiting: waiting.length };
 }
 
 export { derive };

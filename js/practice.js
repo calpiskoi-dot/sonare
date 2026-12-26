@@ -4,10 +4,12 @@ import { lib, getTrackFile, artUrl } from './library.js';
 import { paintBackdrop } from './viz.js';
 import { player, pause as pausePlayer } from './player.js';
 import { analyzeTrack } from './analysis.js';
+import { openChordEditor } from './chord-edit.js';
+import { newSession, countChord, saveSession, hardChords, score, summary } from './practice-log.js';
 import { pretty, chordTitle, keyName, voicing } from './insights.js';
 import { midi, connectMidi, midiStatus, setMidiOut, send } from './midi.js';
 import { createPiano } from './piano.js';
-import { chordSteps, Judge } from './practice-core.js';
+import { chordSteps, sectionFrom, Judge } from './practice-core.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -15,6 +17,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const fmtTime = (s) => { s = Math.max(0, Math.floor(s || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const STOP_EARLY = 0.06; // stop just before the change so the next chord isn't given away
 const FADE = 0.03;
+const RAMP_FROM = 0.5, RAMP_STEP = 0.1; // repeating a section: slow start, faster after each clean pass
 
 export const prefs = Object.assign({ level: 'full', rate: 1, song: 0.7, keys: 0.8, sound: 'piano' }, JSON.parse(localStorage.getItem('sonare.practice') || '{}'));
 function setPref(k, v) { prefs[k] = v; localStorage.setItem('sonare.practice', JSON.stringify(prefs)); }
@@ -56,7 +59,7 @@ export async function openPractice(id) {
   if (!track) return;
   closePractice();
   pausePlayer();
-  const s = (S = { track, running: false, waiting: false, sounding: false, marks: new Map(), pointers: new Map(), shown: null, lo: 0, hi: 0, done: false });
+  const s = (S = { track, running: false, waiting: false, sounding: false, marks: new Map(), pointers: new Map(), shown: null, lo: 0, hi: 0, done: false, loop: null, ramp: false, rate: prefs.rate, vt: 0, session: newSession(id) });
   ensureAudio();
   if (midi.supported) connectMidi();
   shell();
@@ -72,6 +75,10 @@ export async function openPractice(id) {
     s.steps = chordSteps(an.chords);
     if (!s.steps.length) throw new Error('이 곡에서는 코드를 찾지 못했어요');
     s.judge = new Judge(s.steps, prefs.level);
+    s.judge.onStep = (step, how) => {
+      countChord(s.session, step.chord.chord, how);
+      if (how !== 'clean' && s.loop) s.loop.clean = false;
+    };
     s.url = URL.createObjectURL(file);
     audio.src = s.url;
     audio.preservesPitch = true;
@@ -88,6 +95,7 @@ export async function openPractice(id) {
 export function closePractice() {
   if (!S) return;
   const s = S;
+  saveSession(s.session);
   S = null;
   cancelAnimationFrame(raf);
   clearTimeout(stopTimer);
@@ -98,6 +106,7 @@ export function closePractice() {
   const el = root();
   el.classList.remove('open');
   el.innerHTML = '';
+  dispatchEvent(new Event('sonare:practice-closed'));
 }
 
 // Fade the song in and out so stopping at a chord doesn't click
@@ -126,8 +135,17 @@ function setRunning(on) {
   soundSong(on && !S.waiting);
   paint();
 }
-function restart() { S.judge.reset(0); S.done = false; S.waiting = false; audio.currentTime = 0; $('.pr-result', root())?.remove(); }
+function restart() {
+  saveSession(S.session);
+  S.session = newSession(S.track.id);
+  S.judge.reset(0);
+  S.done = false; S.waiting = false;
+  if (S.loop) { S.loop.laps = 0; S.loop.clean = true; S.judge.goto(S.loop.a); }
+  audio.currentTime = S.loop ? S.steps[S.loop.a].start : 0;
+  $('.pr-result', root())?.remove();
+}
 function seekTo(time) {
+  if (S.loop && (time < S.steps[S.loop.a].start || time >= S.steps[S.loop.b].end)) time = S.steps[S.loop.a].start;
   const stats = S.judge.stats;
   S.judge.reset(time);
   S.judge.stats = stats;
@@ -139,7 +157,7 @@ function seekTo(time) {
 }
 function stepBack() {
   const j = S.judge;
-  const i = Math.max(0, j.index - (S.waiting || j.isOpen(audio.currentTime) ? 1 : 2));
+  const i = Math.max(S.loop ? S.loop.a : 0, j.index - (S.waiting || j.isOpen(audio.currentTime) ? 1 : 2));
   seekTo(S.steps[i].start);
 }
 function skipStep() {
@@ -156,16 +174,105 @@ function pass() {
   paint();
 }
 
-function tick() {
+// ---------- repeating a section ----------
+function toggleLoop() {
+  if (!S.steps.length) return;
+  if (S.done) restart();
+  const j = S.judge;
+  if (S.loop) { S.loop = null; j.last = Infinity; S.ramp = false; setRate(prefs.rate); }
+  else {
+    const from = S.waiting || j.isOpen(audio.currentTime) ? j.index : j.index - 1;
+    const { a, b } = sectionFrom(S.steps, from, (4 * (S.an.meter || 4) * 60) / (S.an.tempo || 120));
+    setLoop(a, b);
+    note('이 구간을 반복해요. 아래에서 시작과 끝을 옮길 수 있어요.');
+  }
+  paintLoop();
+  paint();
+}
+function setLoop(a, b) {
+  const n = S.steps.length - 1;
+  a = Math.max(0, Math.min(a, n)); b = Math.max(a, Math.min(b, n));
+  if (S.loop?.a === a && S.loop.b === b) return;
+  S.loop = { a, b, laps: 0, clean: true };
+  S.judge.last = b;
+  if (S.judge.index < a || S.judge.index > b) toLoopStart();
+  paintLoop();
+  paint();
+}
+function toLoopStart() {
+  S.judge.goto(S.loop.a);
+  audio.currentTime = Math.max(0, S.steps[S.loop.a].start - STOP_EARLY / 2);
+  S.waiting = S.running;
+  soundSong(false);
+}
+function lap() {
+  const l = S.loop;
+  l.laps++;
+  if (S.ramp && l.clean && S.rate < 1) {
+    setRate(Math.min(1, Math.round((S.rate + RAMP_STEP) * 100) / 100));
+    note(`한 번에 다 맞혔어요. 속도를 ${Math.round(S.rate * 100)}%로 올려요.`);
+  }
+  l.clean = true;
+  toLoopStart();
+  paintLoop();
+}
+function toggleRamp() {
+  S.ramp = !S.ramp;
+  if (S.loop) S.loop.clean = S.judge.index === S.loop.a; // a pass already under way doesn't count
+  setRate(S.ramp ? RAMP_FROM : prefs.rate);
+  paintLoop();
+}
+function setRate(rate) { S.rate = rate; audio.playbackRate = rate; paintOpts(); }
+
+// ---------- correcting a chord ----------
+function editChord() {
+  const step = S.shownStep;
+  if (!step) return;
+  const s = S, resume = S.running;
+  setRunning(false);
+  openChordEditor(S.track, step.start, (an) => {
+    if (S !== s) return;
+    replaceAnalysis(an);
+    if (resume) setRunning(true);
+  });
+}
+function replaceAnalysis(an) {
+  const old = S.steps, j = S.judge;
+  S.an = an;
+  S.steps = j.steps = chordSteps(an.chords);
+  const at = (i) => { const k = S.steps.findIndex((x) => x.start >= (old[i]?.start ?? Infinity) - 0.01); return k < 0 ? S.steps.length : k; };
+  j.goto(at(j.index));
+  if (S.loop && S.steps.length) {
+    const a = Math.min(at(S.loop.a), S.steps.length - 1);
+    let b = at(S.loop.b);
+    if (S.steps[b]?.start !== old[S.loop.b].start) b--; // the last chord was removed
+    Object.assign(S.loop, { a, b: Math.max(a, b) });
+    j.last = S.loop.b;
+  } else { S.loop = null; j.last = Infinity; }
+  S.waiting = false;
+  S.shown = null;
+  buildLane(); paintLoop(); paint();
+}
+
+let lastTick = 0;
+function tick(now) {
   if (!S) return;
   raf = requestAnimationFrame(tick);
+  const dt = Math.max(0, Math.min(0.25, (now - lastTick) / 1000));
+  lastTick = now;
+  if (S.running) S.session.sec += dt;
+  if (S.running && S.loop && !S.waiting && S.judge.index > S.loop.b && audio.currentTime >= loopEnd()) lap();
   const j = S.judge, t = audio.currentTime;
+  moveLane(t, dt);
   if (S.running && !S.waiting && j.step && t >= j.step.start - STOP_EARLY) {
     S.waiting = true;
     soundSong(false);
   }
   paint();
 }
+
+const loopEnd = () => Math.min(S.steps[S.loop.b].end, dur() - 0.1) - STOP_EARLY;
+const dur = () => audio.duration || S.an.duration;
 
 // ---------- keys ----------
 function keyDown(n, velocity, source) {
@@ -175,6 +282,11 @@ function keyDown(n, velocity, source) {
   else if (source === 'screen') { if (!(midi.outId && send([0x90, n, velocity]))) piano.on(n, velocity); }
   if (!S.judge) return;
   if (n < S.lo || n > S.hi) buildKeyboard(true);
+  // the first chord of a repeated section may come a little early, like any other chord
+  if (S.running && S.loop && !S.waiting && S.judge.index > S.loop.b) {
+    const last = S.steps[S.loop.b];
+    if (audio.currentTime >= last.end - Math.min(0.6, (last.end - last.start) / 2) && S.steps[S.loop.a].tones.includes(n % 12) && !last.tones.includes(n % 12)) lap();
+  }
   const r = S.running ? S.judge.press(n, audio.currentTime, S.waiting) : { verdict: 'free' };
   if (!S.running) S.judge.held.add(n);
   S.marks.set(n, r.verdict);
@@ -222,31 +334,70 @@ function stage() {
       <div class="pr-now"><div class="pr-state" data-pr-state aria-live="polite"></div>
         <div class="cc-name" data-pr-name></div>
         <div class="cc-desc" data-pr-desc></div>
-        <div class="cc-notes" data-pr-notes></div></div>
-      <div class="pr-next"><small>다음</small><b data-pr-next></b><span data-pr-next2></span></div>
+        <div class="cc-notes" data-pr-notes></div>
+        <button class="pr-edit" data-pr="edit">${icon('edit')}코드가 틀렸나요?</button></div>
+      <div class="pr-lane" aria-hidden="true"><div class="pr-lane-in" data-pr-lane></div></div>
     </div>
     <div class="pr-kb" data-pr-kb></div>
     <div class="pr-foot">
-      <div class="progress"><span data-pr-cur>0:00</span><div class="bar" data-pr-bar><div class="track"><div class="fill" data-pr-fill></div></div></div><span data-pr-dur>${fmtTime(an.duration)}</span></div>
+      <div class="progress"><span data-pr-cur>0:00</span><div class="bar" data-pr-bar><div class="track"><div class="fill" data-pr-fill></div></div><div class="pr-range" data-pr-range hidden><i data-pr-handle="a"></i><i data-pr-handle="b"></i></div></div><span data-pr-dur>${fmtTime(an.duration)}</span></div>
       <div class="pr-controls">
         <button class="iconbtn" data-pr="restart" title="처음부터" aria-label="처음부터">${icon('refresh')}</button>
         <button class="iconbtn" data-pr="back" title="이전 코드 (←)" aria-label="이전 코드">${icon('prev')}</button>
         <button class="playbtn" data-pr="toggle" aria-label="재생/일시정지">${icon('play')}</button>
         <button class="iconbtn" data-pr="skip" title="이 코드 건너뛰기 (→)" aria-label="이 코드 건너뛰기">${icon('next')}</button>
+        <button class="iconbtn" data-pr="loop" title="구간 반복 (L)" aria-label="구간 반복" aria-pressed="false">${icon('repeat')}</button>
         <span class="pr-score" data-pr-score></span>
       </div>
+      <div class="pr-loop" data-pr-loop hidden></div>
       <div class="pr-opts" data-pr-opts></div>
     </div>`;
   paintOpts();
+  buildLane();
   buildKeyboard();
   paint();
+}
+function buildLane() {
+  const box = $('[data-pr-lane]', root());
+  const lens = S.steps.map((s) => s.end - s.start).sort((a, b) => a - b);
+  S.pxs = Math.max(56, Math.min(200, 150 / (lens[lens.length >> 1] || 2))); // a typical chord is about 150 px wide
+  box.innerHTML = S.steps.map((s, i) => `<button tabindex="-1" data-lane="${i}" style="left:${(s.start * S.pxs).toFixed(1)}px;width:${Math.max(8, (s.end - s.start) * S.pxs - 5).toFixed(1)}px"><b>${esc(chordLabel(s))}</b></button>`).join('');
+  S.lane = box;
+  S.blocks = [...box.children];
+}
+// The media clock moves in small jumps, so glide between its readings; only a transform changes per frame
+function moveLane(t, dt) {
+  const want = S.sounding ? S.vt + dt * S.rate : S.vt;
+  S.vt = Math.abs(t - want) > 0.2 ? t : want + (t - want) * Math.min(1, dt * 8);
+  if (S.vt === S.vtShown) return;
+  S.vtShown = S.vt;
+  S.lane.style.transform = `translate3d(${(-S.vt * S.pxs).toFixed(2)}px,0,0)`;
+}
+function paintLoop() {
+  const box = $('[data-pr-loop]', root()), l = S.loop;
+  const btn = $('[data-pr="loop"]', root());
+  btn.classList.toggle('on', !!l);
+  btn.setAttribute('aria-pressed', !!l);
+  box.hidden = !l;
+  const range = $('[data-pr-range]', root());
+  range.hidden = !l;
+  S.blocks.forEach((b, i) => b.classList.toggle('out', !!l && (i < l.a || i > l.b)));
+  if (!l) return;
+  const from = S.steps[l.a], to = S.steps[l.b];
+  range.style.left = `${(from.start / dur()) * 100}%`;
+  range.style.width = `${((to.end - from.start) / dur()) * 100}%`;
+  const focused = box.contains(document.activeElement) && document.activeElement.dataset.pr;
+  const step = (k, name, s) => `<span class="pr-step">${name}<button data-pr="${k}-" aria-label="${name}을 앞으로">${icon('back')}</button><b>${esc(chordLabel(s))}</b><button data-pr="${k}+" aria-label="${name}을 뒤로">${icon('forward')}</button></span>`;
+  box.innerHTML = `${step('a', '시작', from)}${step('b', '끝', to)}<span class="pr-laps">${fmtTime(from.start)}–${fmtTime(to.end)} · 코드 ${l.b - l.a + 1}개 · ${l.laps + 1}번째</span>
+    <button class="pr-ramp ${S.ramp ? 'on' : ''}" data-pr="ramp" aria-pressed="${S.ramp}" title="50%에서 시작해, 한 번에 다 맞힐 때마다 10%씩 빨라져요">점점 빠르게</button>`;
+  if (focused) $(`[data-pr="${focused}"]`, box)?.focus();
 }
 function paintOpts() {
   const box = $('[data-pr-opts]', root());
   if (!box) return;
   const ext = prefs.sound !== 'piano';
   box.innerHTML = `<label>확인${seg('level', [['full', '코드 전체'], ['root', '근음만']], prefs.level)}</label>
-    <label>속도${seg('rate', [[0.5, '50%'], [0.75, '75%'], [1, '100%']], prefs.rate)}</label>
+    <label>속도${seg('rate', [[0.5, '50%'], [0.75, '75%'], [1, '100%']], S.rate)}${[0.5, 0.75, 1].includes(S.rate) ? '' : `<b>${Math.round(S.rate * 100)}%</b>`}</label>
     <label>건반 소리${seg('sound', [['piano', '내장 피아노'], ['external', 'Kontakt']], prefs.sound)}</label>
     <label>노래<input type="range" min="0" max="1" step="0.01" value="${prefs.song}" data-pr-vol="song" aria-label="노래 음량"></label>
     ${ext ? outSelect() : `<label>건반<input type="range" min="0" max="1" step="0.01" value="${prefs.keys}" data-pr-vol="keys" aria-label="건반 음량"></label>`}
@@ -305,24 +456,26 @@ function markKey(n) {
   k.classList.toggle('free', v === 'free');
 }
 
-const chordLabel = (s) => (s ? pretty(s.chord.chord) : '');
+function chordLabel(s) { return s ? pretty(s.chord.chord) : ''; }
 function paint() {
   if (!S?.judge || !S.keys) return;
   const el = root(), j = S.judge, t = audio.currentTime;
   const playing = S.running && !S.done;
   const ask = S.waiting || j.isOpen(t);
   const cur = j.prev && t < j.prev.end ? j.prev : null;
-  const step = ask ? j.step : cur || j.step;
+  const step = ask ? j.step : cur || j.step || (S.loop ? j.prev : null);
   const passed = !!step && step === j.prev;
   const missing = ask ? j.missing() : [];
 
   // time: every frame; the rest only when something changed
-  const d = audio.duration || S.an.duration;
-  $('[data-pr-fill]', el).style.width = `${(t / d) * 100}%`;
-  $('[data-pr-cur]', el).textContent = fmtTime(t);
-  const sig = [j.index, ask, passed, S.waiting, playing, S.done, missing.join(), j.level, j.stats.wrong, j.stats.skipped, step?.start].join('|');
+  S.fill ||= $('[data-pr-fill]', el);
+  S.fill.style.transform = `scaleX(${Math.min(1, t / dur()).toFixed(4)})`;
+  const clock = fmtTime(t);
+  if (clock !== S.clock) $('[data-pr-cur]', el).textContent = S.clock = clock;
+  const sig = [j.index, ask, passed, S.waiting, playing, S.done, missing.join(), j.level, j.stats.wrong, j.stats.skipped, step?.start, S.loop?.laps].join('|');
   if (sig === S.shown) return;
   S.shown = sig;
+  S.shownStep = step;
 
   const flats = S.an.key.flats;
   $('.pr-stage', el).className = `pr-stage ${S.waiting && playing ? 'wait' : ''} ${passed ? 'passed' : ''} ${S.done ? 'done' : ''}`;
@@ -334,9 +487,9 @@ function paint() {
     const done = passed || (ask && need.includes(pc) && !missing.includes(pc));
     return `<span class="${done ? 'done' : ''} ${need.includes(pc) ? '' : 'opt'}">${esc(pretty(keyName(pc, flats)))}</span>`;
   }).join('') : '';
-  const ni = step ? S.steps.indexOf(step) + 1 : S.steps.length;
-  $('[data-pr-next]', el).textContent = chordLabel(S.steps[ni]) || '—';
-  $('[data-pr-next2]', el).textContent = S.steps.slice(ni + 1, ni + 4).map(chordLabel).join('  ');
+  const at = step ? S.steps.indexOf(step) : S.steps.length;
+  S.blocks.forEach((b, i) => { b.classList.toggle('now', i === at); b.classList.toggle('past', i < at); });
+  $('.pr-edit', el).hidden = !step;
   const st = j.stats;
   $('[data-pr-score]', el).textContent = `${Math.min(j.index, S.steps.length)} / ${S.steps.length} · 틀린 음 ${st.wrong}`;
   $('[data-pr="toggle"]', el).innerHTML = icon(playing ? 'pause' : 'play');
@@ -364,12 +517,15 @@ function note(text) {
 function finish() {
   S.done = true; S.running = false; S.waiting = false; S.sounding = false;
   const st = S.judge.stats, total = st.clean + st.retried + st.skipped;
+  const hard = hardChords([S.session], { limit: 4 });
+  saveSession(S.session);
   paint();
   $('.pr-stage', root()).insertAdjacentHTML('beforeend', `<div class="pr-result"><div><b>${total ? Math.round((st.clean / total) * 100) : 0}%</b><span>한 번에 맞힌 코드</span></div>
     <div><b>${st.clean}</b><span>한 번에</span></div><div><b>${st.retried}</b><span>다시 눌러서</span></div><div><b>${st.skipped}</b><span>건너뜀</span></div>
+    ${hard.length ? `<p>어려웠던 코드 ${hard.map((h) => `<em>${esc(pretty(h.name))}</em>`).join('')}</p>` : ''}
     <button class="btn primary" data-pr="restart">${icon('refresh')}다시 연습</button></div>`);
 }
-audio.addEventListener('ended', () => { if (S?.judge) finish(); });
+audio.addEventListener('ended', () => { if (S?.judge) { if (S.loop) lap(); else finish(); } });
 audio.addEventListener('error', () => { if (S?.judge && audio.getAttribute('src')) { setRunning(false); note('이 브라우저가 이 파일을 재생하지 못했어요.'); } });
 
 // ---------- events ----------
@@ -379,6 +535,13 @@ const commands = {
   restart: () => { restart(); setRunning(true); },
   back: stepBack,
   skip: skipStep,
+  edit: editChord,
+  loop: toggleLoop,
+  ramp: toggleRamp,
+  'a-': () => setLoop(S.loop.a - 1, S.loop.b),
+  'a+': () => setLoop(Math.min(S.loop.a + 1, S.loop.b), S.loop.b),
+  'b-': () => setLoop(S.loop.a, S.loop.b - 1),
+  'b+': () => setLoop(S.loop.a, S.loop.b + 1),
 };
 export async function midiButton() {
   if (await connectMidi() && midi.inputs.length) return midiStatus().text;
@@ -399,7 +562,7 @@ document.addEventListener('click', async (e) => {
     x.setAttribute('aria-pressed', on);
   }
   if (!S?.judge) return;
-  if (name === 'rate') audio.playbackRate = prefs.rate;
+  if (name === 'rate') { setRate(prefs.rate); return; }
   if (name === 'level') { S.judge.level = prefs.level; paint(); }
   if (name === 'sound') { piano.allOff(); paintOpts(); }
 });
@@ -407,6 +570,10 @@ document.addEventListener('input', (e) => { const k = e.target.dataset?.prVol; i
 document.addEventListener('change', (e) => { if (e.target.matches?.('[data-midi-out]')) setMidiOut(e.target.value); });
 document.addEventListener('pointerdown', (e) => {
   if (!S) return;
+  const handle = e.target.closest('[data-pr-handle]');
+  if (handle && S.loop) { dragHandle(handle, e); return; }
+  const block = e.target.closest('[data-lane]');
+  if (block && S.judge) { seekTo(S.steps[+block.dataset.lane].start); return; }
   const bar = e.target.closest('[data-pr-bar]');
   if (bar && S.judge) { const r = bar.getBoundingClientRect(); seekTo(((e.clientX - r.left) / r.width) * (audio.duration || S.an.duration)); return; }
   const k = e.target.closest('[data-pr-kb] .k');
@@ -417,6 +584,18 @@ document.addEventListener('pointerdown', (e) => {
   S.pointers.set(e.pointerId, n);
   keyDown(n, 88, 'screen');
 });
+function dragHandle(handle, e) {
+  e.preventDefault();
+  const r = $('[data-pr-bar]', root()).getBoundingClientRect(), end = handle.dataset.prHandle;
+  const nearest = (x, edge) => { let best = 0; S.steps.forEach((s, i) => { if (Math.abs(s[edge] - x) < Math.abs(S.steps[best][edge] - x)) best = i; }); return best; };
+  handle.setPointerCapture(e.pointerId);
+  handle.onpointermove = (ev) => {
+    if (!S?.loop) return;
+    const x = ((ev.clientX - r.left) / r.width) * dur();
+    if (end === 'a') setLoop(Math.min(nearest(x, 'start'), S.loop.b), S.loop.b); else setLoop(S.loop.a, nearest(x, 'end'));
+  };
+  handle.onpointerup = handle.onpointercancel = () => { handle.onpointermove = null; };
+}
 for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, (e) => {
   if (!S?.pointers.has(e.pointerId)) return;
   const n = S.pointers.get(e.pointerId);
@@ -426,19 +605,38 @@ for (const type of ['pointerup', 'pointercancel']) document.addEventListener(typ
 // Runs before the app's own shortcuts while practice is open
 addEventListener('keydown', (e) => {
   if (!S || e.metaKey || e.ctrlKey || e.altKey) return;
-  const act = { ' ': 'toggle', ArrowLeft: 'back', ArrowRight: 'skip', Escape: 'close' }[e.key];
+  if ($('#modal.open')) { // the chord editor is on top
+    e.stopImmediatePropagation();
+    if (e.key === 'Escape') { e.preventDefault(); $('#modal [data-x]')?.click(); }
+    return;
+  }
+  const act = { ' ': 'toggle', ArrowLeft: 'back', ArrowRight: 'skip', Escape: 'close', l: 'loop', L: 'loop' }[e.key];
   const field = /INPUT|SELECT/.test(e.target.tagName) && e.key.startsWith('Arrow');
   e.stopImmediatePropagation();
   if (!act || field || (act !== 'close' && !S.judge)) return;
   e.preventDefault();
   commands[act]();
 }, true);
-document.addEventListener('visibilitychange', () => { if (document.hidden && S?.running) setRunning(false); });
-addEventListener('resize', () => { if (S?.judge) { buildKeyboard(); paint(); } });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden || !S) return;
+  if (S.running) setRunning(false);
+  saveSession(S.session);
+});
+addEventListener('resize', () => { if (S?.judge && S.keys) { buildKeyboard(); paint(); } });
 player.on((type) => { if (type === 'state' && player.playing && S?.running) setRunning(false); });
 
 // ---------- library page ----------
-export function practicePage() {
+const minutes = (sec) => (sec < 60 ? '1분 미만' : sec < 3600 ? `${Math.round(sec / 60)}분` : `${Math.floor(sec / 3600)}시간 ${Math.round((sec % 3600) / 60)}분`);
+function logHtml(ago) {
+  const sum = summary();
+  const recent = sum.recent.map((s) => ({ s, t: lib.tracks.get(s.id) })).filter((x) => x.t).slice(0, 5);
+  if (!recent.length) return '';
+  return `<div class="section-title">연습 기록</div><div class="set-group">
+    <div class="set-row"><div class="sr-text"><div class="sr-title">이번 주</div></div><span>${sum.weekDays ? `${sum.weekDays}일 · ${minutes(sum.weekSec)}` : '아직 없어요'}</span></div>
+    ${sum.hard.length ? `<div class="set-row"><div class="sr-text"><div class="sr-title">자주 틀리는 코드</div><div class="sr-desc">세 번 이상 만난 코드 중에서 한 번에 못 맞힌 비율이 높은 순서예요.</div></div><div class="hard-chords">${sum.hard.map((h) => `<span><b>${esc(pretty(h.name))}</b>${Math.round((h.miss / h.n) * 100)}%</span>`).join('')}</div></div>` : ''}
+    ${recent.map(({ s, t }) => `<div class="set-row"><div class="sr-text"><div class="sr-title">${esc(t.title)}</div><div class="sr-desc">${ago(s.at)} · ${minutes(s.sec)} · 한 번에 맞힌 코드 ${score(s)}%</div></div><button class="btn" data-act="practice" data-id="${esc(t.id)}">다시 연습</button></div>`).join('')}</div>`;
+}
+export function practicePage(ago) {
   const recent = [...new Set(player.history.map((h) => h.id))].map((id) => lib.tracks.get(id)).filter(Boolean);
   const rest = [...lib.tracks.values()].filter((t) => !recent.includes(t));
   const list = [...(player.current ? [player.current] : []), ...recent.filter((t) => t !== player.current), ...rest.filter((t) => t !== player.current)].slice(0, 12);
@@ -447,6 +645,7 @@ export function practicePage() {
     <p class="muted pr-intro">노래가 코드마다 멈춰 기다려요. 피아노로 맞는 코드를 누르면 이어서 진행돼요.</p>
     <div class="set-group"><div class="set-row"><div class="sr-text"><div class="sr-title">MIDI 피아노</div><div class="sr-desc" data-midi-help>${esc(midiHelp())}</div></div><button class="pr-midi light ${st.ok ? 'ok' : ''}" data-pr="midi"><i></i><span>${esc(st.text)}</span></button></div>
       <div class="set-row"><div class="sr-text"><div class="sr-title">건반 소리</div><div class="sr-desc">내장 그랜드 피아노로 듣거나, Sonare 소리를 끄고 Kontakt를 함께 켜서 쓸 수 있어요.</div></div>${seg('sound', [['piano', '내장 피아노'], ['external', 'Kontakt']], prefs.sound)}</div></div>
+    ${logHtml(ago)}
     <div class="section-title">곡 고르기</div>
     ${list.length ? `${rows}<p class="faint pr-credit">다른 곡은 트랙의 ··· 메뉴에서 ‘피아노 연습’을 누르세요.</p>` : '<p class="muted">먼저 음악을 가져와 주세요.</p>'}
     <p class="faint pr-credit">피아노 소리: <a class="link" href="https://github.com/sfzinstruments/SalamanderGrandPiano" target="_blank" rel="noopener">Salamander Grand Piano V3</a>, Alexander Holm, <a class="link" href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a> (길이와 음량을 다듬음)</p></div>` };

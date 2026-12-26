@@ -24,10 +24,18 @@ npx serve .          # 또는 python3 -m http.server 8080
 | `js/library.js` | 가져오기(폴더 연결 / 파일 복사), IndexedDB 저장, 앨범·아티스트·장르·작곡가·태그 인덱스, 플레이리스트 |
 | `js/player.js` | 재생 엔진: 대기열, 근접 갭리스 프리로드, 셔플/반복, 라디오, EQ·ReplayGain(Web Audio), 시그널 패스, 출력 장치, 잠금화면 제어 |
 | `js/app.js` | 화면: 홈, 앨범, 아티스트, 트랙, 장르, 작곡가, 태그, 플레이리스트, 즐겨찾기, 기록, 검색, 설정, Now Playing, 대기열 |
-| `js/practice.js`, `js/practice-core.js` | 피아노 연습: 코드마다 노래를 멈추고 맞는 건반을 누르면 진행 |
+| `js/practice.js`, `js/practice-core.js` | 피아노 연습: 코드마다 노래를 멈추고 맞는 건반을 누르면 진행, 구간 반복 |
+| `js/practice-log.js`, `js/chord-edit.js` | 연습 기록, 잘못 분석된 코드 고치기 |
+| `js/records.js`, `js/backup.js` | 파일을 옮겨도 즐겨찾기·재생 기록 유지, 백업 파일 저장과 복원 |
 | `js/midi.js`, `js/piano.js`, `samples/piano/` | MIDI 피아노 입력(Web MIDI), 내장 피아노 소리. 샘플은 Salamander Grand Piano V3 (Alexander Holm, CC BY 3.0) |
 | `js/demo.js` | 데모 라이브러리(생성한 커버와 합성 오디오) |
 | `sw.js`, `manifest.webmanifest` | 오프라인 캐시와 앱 설치 정보 |
+
+## 테스트
+
+```
+node --test tests/*.mjs
+```
 
 ## 플랫폼별 메모
 
