@@ -1,7 +1,7 @@
 // Library: import, persistence, derived indexes (albums, artists, genres, composers, tags).
 import { db } from './db.js';
 import { readTags, isAudioName } from './tags.js';
-import { demoTracks, demoAudio, demoCover } from './demo.js';
+import { demoTracks, demoAudioFile, demoCover } from './demo.js';
 
 const listeners = new Set();
 export const lib = {
@@ -297,7 +297,7 @@ export async function addDemo() {
 export async function getTrackFile(t) {
   const root = lib.roots.find((r) => r.id === t.root);
   if (!root) throw new Error('라이브러리 폴더를 찾을 수 없습니다');
-  if (root.kind === 'demo') return demoAudio(t);
+  if (root.kind === 'demo') return demoAudioFile(t);
   if (root.kind === 'copied') {
     const b = await db.get('blobs', t.id);
     if (!b) throw new Error('파일이 저장되어 있지 않습니다');

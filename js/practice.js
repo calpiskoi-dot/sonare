@@ -1,6 +1,7 @@
 // Piano practice: the song stops at each chord until the right keys are pressed on a MIDI piano.
 import { icon } from './icons.js';
 import { lib, getTrackFile, artUrl } from './library.js';
+import { paintBackdrop } from './viz.js';
 import { player, pause as pausePlayer } from './player.js';
 import { analyzeTrack } from './analysis.js';
 import { pretty, chordTitle, keyName, voicing } from './insights.js';
@@ -204,14 +205,14 @@ const seg = (name, items, value) => `<div class="pr-seg" data-pr-seg="${name}">$
 
 function shell() {
   const el = root(), t = S.track;
-  el.innerHTML = `<div class="np-bg" data-pr-bg></div>
+  el.innerHTML = `<div class="np-bg"><canvas data-pr-bg></canvas></div>
     <div class="pr-top"><button class="iconbtn" data-pr="close" aria-label="닫기">${icon('down')}</button>
       <div class="pr-title"><b>${esc(t.title)}</b><span>${esc(t.artist)}</span></div>
       <button class="pr-midi" data-pr="midi"><i></i><span></span></button></div>
     <div class="pr-main"><div class="ins-wait"><div>코드를 분석하는 중…</div><div class="ins-bar"><div data-pr-prog></div></div></div></div>
     <div class="pr-note" role="status"></div>`;
   el.classList.add('open');
-  artUrl(t.albumKey).then((u) => { const bg = $('[data-pr-bg]', el); if (u && bg) bg.style.backgroundImage = `url("${u}")`; });
+  artUrl(t.albumKey).then((u) => { const bg = $('[data-pr-bg]', el); if (u && bg) paintBackdrop(bg, u); });
   paintMidi();
 }
 function stage() {

@@ -80,7 +80,7 @@ function ensureGraph() {
   });
   preampNode = ctx.createGain(); node.connect(preampNode);
   masterNode = ctx.createGain(); preampNode.connect(masterNode);
-  analyser = ctx.createAnalyser(); analyser.fftSize = 2048;
+  analyser = ctx.createAnalyser(); analyser.fftSize = 32768; // viz.js slides its own window through these samples
   masterNode.connect(analyser); analyser.connect(ctx.destination);
   els.forEach((e, i) => {
     const src = ctx.createMediaElementSource(e);

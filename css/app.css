@@ -209,10 +209,10 @@ select.chip option { background: var(--bg-2); color: var(--text); }
 .vlist { position: relative; }
 .vlist .trow { position: absolute; left: 0; right: 0; }
 .eq-bars { display: inline-flex; gap: 2px; align-items: flex-end; height: 12px; }
-.eq-bars i { width: 3px; background: var(--accent); animation: eqb 0.9s ease-in-out infinite; }
+.eq-bars i { width: 3px; height: 12px; transform-origin: bottom; background: var(--accent); animation: eqb 0.9s ease-in-out infinite; }
 .eq-bars i:nth-child(2) { animation-delay: -.3s; } .eq-bars i:nth-child(3) { animation-delay: -.6s; }
 .eq-bars.paused i { animation-play-state: paused; }
-@keyframes eqb { 0%, 100% { height: 3px; } 50% { height: 12px; } }
+@keyframes eqb { 0%, 100% { transform: scaleY(.25); } 50% { transform: none; } }
 
 /* lists (genres, composers, tags, playlists) */
 .list-rows { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
@@ -280,7 +280,8 @@ select.chip option { background: var(--bg-2); color: var(--text); }
 /* ---------- now playing overlay ---------- */
 #nowplaying { position: fixed; inset: 0; z-index: 40; background: var(--bg); display: flex; flex-direction: column; transform: translateY(100%); transition: transform .35s cubic-bezier(.2, .8, .2, 1); overflow: hidden; color: #fff; }
 #nowplaying.open { transform: none; }
-.np-bg { position: absolute; inset: -80px; background-size: cover; background-position: center; filter: blur(80px) saturate(1.4) brightness(.55); transform: scale(1.15); transition: background-image .6s; }
+.np-bg { position: absolute; inset: -80px; transform: scale(1.15); }
+.np-bg canvas { display: block; width: 100%; height: 100%; object-fit: cover; }
 .np-bg::after { content: ""; position: absolute; inset: 0; background: rgba(0, 0, 0, .25); }
 .np-top { position: relative; display: flex; align-items: center; padding: calc(14px + var(--sa-top)) 20px 0; gap: 8px; }
 .np-top .iconbtn { color: rgba(255, 255, 255, .8); }
@@ -480,8 +481,6 @@ input[type=range] { accent-color: var(--accent); }
 /* piano chord view */
 .chord-stage { display: grid; grid-template-columns: minmax(170px, 0.8fr) minmax(0, 2fr); gap: 22px; align-items: end; padding: 4px 0 18px; }
 .chord-card { min-width: 0; }
-.chord-card.swap { animation: cswap .35s cubic-bezier(.2, .8, .2, 1); }
-@keyframes cswap { from { opacity: 0; transform: translateY(8px); } }
 .cc-name { font-family: var(--serif); font-size: clamp(54px, 5.6vw, 86px); line-height: .95; letter-spacing: -0.02em; white-space: nowrap; }
 .cc-desc { font-size: 15px; margin-top: 10px; opacity: .85; }
 .cc-notes { display: flex; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
@@ -490,7 +489,7 @@ input[type=range] { accent-color: var(--accent); }
 .cc-func { margin-top: 12px; font-size: 12.5px; opacity: .75; display: flex; gap: 8px; align-items: baseline; }
 .cc-func b { font-family: var(--serif); font-size: 18px; font-weight: 400; opacity: 1; }
 .kb-wrap { min-width: 0; }
-.keyboard { width: 100%; height: clamp(110px, 13vw, 150px); display: block; filter: drop-shadow(0 10px 24px rgba(0, 0, 0, .35)); }
+.keyboard { width: 100%; height: clamp(110px, 13vw, 150px); display: block; border-radius: 3px; box-shadow: 0 10px 24px rgba(0, 0, 0, .35); }
 .keyboard .k rect { transition: fill .25s, filter .25s; }
 .keyboard .w rect { fill: #f4f3f6; stroke: rgba(0, 0, 0, .25); stroke-width: .6; }
 .keyboard .b rect { fill: #17161b; stroke: #000; stroke-width: .6; }
@@ -511,11 +510,10 @@ input[type=range] { accent-color: var(--accent); }
 .fchip { flex: none; width: var(--w); height: 54px; border-radius: 10px; position: relative; overflow: hidden; text-align: left; padding: 8px 12px; background: color-mix(in srgb, currentColor 7%, transparent); display: flex; flex-direction: column; justify-content: center; transition: background .3s, opacity .3s; }
 .fchip b { font-family: var(--serif); font-weight: 400; font-size: 19px; line-height: 1.1; white-space: nowrap; }
 .fchip small { font-size: 11px; opacity: .55; }
-.fchip i { position: absolute; left: 0; bottom: 0; height: 3px; width: 0; background: #fff; }
+.fchip i { position: absolute; left: 0; bottom: 0; width: 100%; height: 3px; background: #fff; transform: scaleX(0); transform-origin: left; }
 .fchip.past { opacity: .35; }
 .fchip.on { background: color-mix(in srgb, var(--accent) 70%, transparent); color: #fff; }
-.fchip.on i { width: var(--p, 0%); }
-.ins-body .fchip.on i { width: 0; }
+.fchip.on i { will-change: transform; }
 .chord-sheet-wrap { margin-top: 14px; }
 .chord-sheet-wrap summary { cursor: pointer; font-size: 13px; opacity: .7; padding: 8px 0; list-style: none; }
 .chord-sheet-wrap summary::-webkit-details-marker { display: none; }
