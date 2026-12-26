@@ -6,10 +6,11 @@ import {
 import {
   player, initPlayer, playTracks, playNext, addToQueue, startRadio, toggle, next, prev, seek, jumpTo, setVolume, toggleMute,
   setShuffle, cycleRepeat, setRadio, removeFromQueue, moveInQueue, clearQueue, signalPath, QUALITY, setDsp, EQ_FREQS, EQ_PRESETS,
-  refreshOutputs, outputs, setOutput, canSelectOutput, outputLabel, isIOS, getAnalyser, graphActive,
+  refreshOutputs, outputs, setOutput, canSelectOutput, outputLabel, isIOS, graphActive,
 } from './player.js';
 import { renderPanel, updateLive, TABS, lyricsSettings } from './insights.js';
 import { openPractice, practicePage } from './practice.js';
+import { mountViz, kickViz, stopViz, paintBackdrop } from './viz.js';
 
 // ---------- helpers ----------
 const $ = (s, r = document) => r.querySelector(s);
@@ -820,14 +821,14 @@ let npTab = 'info', npBuiltFor = null;
 function renderNP(force = false) {
   const np = $('#nowplaying');
   np.classList.toggle('open', npOpen);
-  if (!npOpen) { npBuiltFor = null; return; }
+  if (!npOpen) { npBuiltFor = null; stopViz(); return; }
   const t = player.current;
   if (!force && npBuiltFor === (t?.id || '') && np.firstChild) { patchNP(); return; }
   npBuiltFor = t?.id || '';
   const nxt = lib.tracks.get(player.queue[player.index + 1]);
   const sp = signalPath();
   const panel = t && npTab !== 'info';
-  np.innerHTML = `<div class="np-bg" id="npBg"></div><canvas class="viz" id="viz"></canvas>
+  np.innerHTML = `<div class="np-bg"><canvas id="npBg"></canvas></div><canvas class="viz" id="viz"></canvas>
     <div class="np-top"><button class="iconbtn" data-act="close-np" aria-label="닫기">${icon('down')}</button><span style="flex:1"></span>
       <button class="iconbtn" data-act="queue" aria-label="대기열">${icon('queue')}</button>${t ? `<button class="iconbtn" data-act="track-menu" data-id="${esc(t.id)}" aria-label="더 보기">${icon('more')}</button>` : ''}</div>
     <div class="np-body ${panel ? 'panel' : ''}"><div class="np-cover" id="npCover"></div>
@@ -848,11 +849,11 @@ function renderNP(force = false) {
         ${t ? `<button class="iconbtn fav-btn" id="npFav" data-act="fav-track" data-id="${esc(t.id)}" aria-label="즐겨찾기">${icon('heart')}</button>` : ''}
       </div></div>`;
   bindSeek($('#npBar'));
-  if (t) artUrl(t.albumKey).then((u) => { if (u) { $('#npCover').innerHTML = `<img src="${u}" alt="">`; $('#npBg').style.backgroundImage = `url("${u}")`; } });
+  if (t) artUrl(t.albumKey).then((u) => { if (u) { $('#npCover').innerHTML = `<img src="${u}" alt="">`; paintBackdrop($('#npBg'), u); } });
   if (panel) renderPanel(npTab, $('#npPanel'), t, { live: true, time: () => player.time, seek });
   patchNP();
   updateTime();
-  startViz();
+  mountViz($('#viz'));
 }
 function patchNP() {
   const t = player.current;
@@ -861,6 +862,7 @@ function patchNP() {
   set('npRepeat', player.repeat !== 'off', player.repeat === 'one' ? 'repeatOne' : 'repeat');
   set('npFav', !!t?.fav, t?.fav ? 'heartFill' : 'heart');
   const pb = $('#npPlay'); if (pb) pb.innerHTML = icon(player.playing ? 'pause' : 'play');
+  kickViz();
 }
 function openInsights(id, tab = 'chords') {
   const t = lib.tracks.get(id);
@@ -880,32 +882,6 @@ function openInsights(id, tab = 'chords') {
     const b = e.target.closest('[data-tab]'); if (b) show(b.dataset.tab);
     if (e.target.closest('[data-play]')) { const k = $('[data-tab].on', m)?.dataset.tab || tab; close(); playTracks([id], 0, { shuffle: false }).then(() => { npTab = k; npOpen = true; renderNP(true); }); }
   };
-}
-let vizRaf = 0;
-function startViz() {
-  cancelAnimationFrame(vizRaf);
-  const cv = $('#viz');
-  const an = getAnalyser();
-  if (!cv || !an || !npOpen) return;
-  const g = cv.getContext('2d');
-  const data = new Uint8Array(an.frequencyBinCount);
-  const draw = () => {
-    if (!npOpen) return;
-    const w = (cv.width = cv.clientWidth * devicePixelRatio), h = (cv.height = cv.clientHeight * devicePixelRatio);
-    an.getByteFrequencyData(data);
-    g.clearRect(0, 0, w, h);
-    const bars = 96;
-    const bw = w / bars;
-    g.fillStyle = 'rgba(255,255,255,0.5)';
-    for (let i = 0; i < bars; i++) {
-      const idx = Math.min(data.length - 1, Math.floor(2 * Math.pow(data.length * 0.36, i / bars)));
-      const v = data[idx] / 255;
-      const bh = v * v * h;
-      g.fillRect(i * bw + 1, h - bh, bw - 2, bh);
-    }
-    vizRaf = requestAnimationFrame(draw);
-  };
-  draw();
 }
 
 // ---------- signal path / zone popovers ----------

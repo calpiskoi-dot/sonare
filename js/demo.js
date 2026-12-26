@@ -145,3 +145,24 @@ export async function demoAudio(t) {
   }
   return new Blob([buf], { type: 'audio/wav' });
 }
+
+// Main-thread side: runs demoAudio in a worker; requests for a song already being made share the result.
+let worker = null;
+const jobs = new Map();
+export function demoAudioFile(t) {
+  if (jobs.has(t.id)) return jobs.get(t.id).promise;
+  if (!worker) {
+    worker = new Worker(new URL('./demo-worker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = ({ data }) => {
+      const job = jobs.get(data.id);
+      jobs.delete(data.id);
+      if (data.error) job?.reject(new Error(data.error)); else job?.resolve(data.blob);
+    };
+  }
+  const job = {};
+  job.promise = new Promise((resolve, reject) => { job.resolve = resolve; job.reject = reject; });
+  jobs.set(t.id, job);
+  const { id, sampleRate, bitDepth, duration, demoSeed, demoKey, genres } = t;
+  worker.postMessage({ id, track: { sampleRate, bitDepth, duration, demoSeed, demoKey, genres } });
+  return job.promise;
+}

@@ -52,16 +52,16 @@ export function analyzeTrack(t, progress) {
       if (p && p.then) p.then(res, rej);
     });
     emit(0.25);
-    const n = audio.length;
-    const pcm = new Float32Array(n);
+    // the worker mixes to mono: millions of samples would freeze the screen for a moment here
+    const channels = [];
     for (let c = 0; c < audio.numberOfChannels; c++) {
-      const ch = audio.getChannelData(c);
-      for (let i = 0; i < n; i++) pcm[i] += ch[i] / audio.numberOfChannels;
+      channels.push(audio.getChannelData(c).slice());
+      await new Promise((r) => setTimeout(r));
     }
     const id = ++seq;
     const result = await new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject, progress: emit });
-      getWorker().postMessage({ id, pcm, sr: audio.sampleRate }, [pcm.buffer]);
+      getWorker().postMessage({ id, channels, sr: audio.sampleRate }, channels.map((c) => c.buffer));
     });
     mem.set(t.id, result);
     db.put('kv', result, `ana:${VERSION}:${t.id}`).catch(() => {});

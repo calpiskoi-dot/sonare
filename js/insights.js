@@ -99,6 +99,7 @@ function keyboardSvg(flats) {
   }
   return `<svg class="keyboard" viewBox="0 0 ${wi * W} ${H}" preserveAspectRatio="none" role="img" aria-label="피아노 건반">${whites.join('')}${blacks.join('')}</svg>`;
 }
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 function showChord(el, c, an) {
   const flats = an.key.flats;
   const names = flats ? FLAT : SHARP;
@@ -106,7 +107,8 @@ function showChord(el, c, an) {
   if (!card) return;
   const has = c && c.chord !== 'N' && c.root >= 0;
   const notes = has ? (INTERVALS[c.q] || INTERVALS['']).map((x) => names[(c.root + x) % 12]) : [];
-  card.classList.remove('swap'); void card.offsetWidth; card.classList.add('swap');
+  // Web Animations restarts without the forced layout a CSS class toggle needs
+  if (!reducedMotion.matches) card.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 350, easing: 'cubic-bezier(.2, .8, .2, 1)' });
   card.querySelector('[data-cname]').textContent = has ? pretty(c.chord) : '—';
   card.querySelector('[data-cdesc]').textContent = has ? `${pretty(names[c.root])} ${QUALITY_KO[c.q] ?? ''}` : '코드 없음 (쉬는 구간)';
   card.querySelector('[data-cnotes]').innerHTML = notes.map((n, i) => `<span class="${i === 0 ? 'root' : ''}">${esc(pretty(n))}</span>`).join('');
@@ -123,7 +125,7 @@ async function renderChords(el, t, ctx) {
   const an = await ensureAnalysis(el, t, ctx);
   if (!an) return;
   const flow = an.chords.filter((c) => c.chord !== 'N');
-  el._an = an; el._ci = null; el._flow = flow;
+  el._an = an; el._ci = null; el._flow = flow; el._chip = null; el._past = 0;
   el.innerHTML = `<div class="chords">
     <div class="chord-meta"><span><b>${esc(pretty(an.key.name))}</b></span><span><b>${Math.round(an.tempo)}</b> BPM</span><span><b>${an.meter}/4</b></span>
       ${an.progression ? `<span class="prog">반복 진행 <b>${esc(pretty(an.progression))}</b></span>` : ''}<button class="pr-start" data-act="practice" data-id="${esc(t.id)}">피아노로 연습</button></div>
@@ -257,20 +259,26 @@ export function updateLive(el, kind, time) {
     const key = c ? c.start : -1;
     if (key !== el._ci) {
       el._ci = key;
-      showChord(el, c, an);
       const flow = el._flow || [];
-      const fi = c ? flow.indexOf(c) : -1;
-      el.querySelectorAll('.fchip.on, .fchip.past').forEach((x) => x.classList.remove('on', 'past'));
-      flow.forEach((f, k) => { if (f.end <= time) el.querySelector(`[data-fi="${k}"]`)?.classList.add('past'); });
-      const chip = fi >= 0 ? el.querySelector(`[data-fi="${fi}"]`) : null;
+      const chips = el.querySelector('[data-flow]')?.children || [];
+      const chip = (c && chips[flow.indexOf(c)]) || null;
+      // read positions before changing anything, so the browser lays the page out only once
+      const box = chip?.parentElement;
+      const left = chip ? chip.offsetLeft - box.clientWidth / 2 + chip.offsetWidth / 2 : 0;
+      showChord(el, c, an);
+      if (el._chip) { el._chip.classList.remove('on'); el._chip.lastElementChild.style.transform = ''; }
+      // only touch the chips whose state changed
+      let past = 0;
+      while (past < flow.length && flow[past].end <= time) past++;
+      for (let k = Math.min(past, el._past); k < Math.max(past, el._past); k++) chips[k]?.classList.toggle('past', k < past);
+      el._past = past;
       el._chip = chip;
       if (chip) {
         chip.classList.add('on');
-        const box = chip.parentElement;
-        box.scrollTo({ left: chip.offsetLeft - box.clientWidth / 2 + chip.offsetWidth / 2, behavior: 'smooth' });
+        box.scrollTo({ left, behavior: 'smooth' });
       }
     }
-    if (el._chip && c) el._chip.style.setProperty('--p', `${Math.min(100, ((time - c.start) / (c.end - c.start)) * 100).toFixed(1)}%`);
+    if (el._chip && c) el._chip.lastElementChild.style.transform = `scaleX(${Math.min(1, (time - c.start) / (c.end - c.start)).toFixed(4)})`;
   } else if (kind === 'analysis' && el._an) {
     const ph = el.querySelector('[data-playhead]');
     if (ph) ph.style.left = pct(Math.min(1, time / el._an.duration));
