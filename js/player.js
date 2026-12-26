@@ -38,7 +38,7 @@ export const player = {
   error: null,
   on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   get current() { return lib.tracks.get(this.queue[this.index]) || null; },
-  get time() { return els[cur].currentTime || 0; },
+  get time() { return els[cur].src && els[cur].readyState ? els[cur].currentTime || 0 : restorePos; },
   get duration() { const d = els[cur].duration; return isFinite(d) && d > 0 ? d : this.current?.duration || 0; },
 };
 
@@ -144,6 +144,7 @@ async function prepare(slot, t) {
 
 async function loadIndex(i, autoplay = true, startAt = 0) {
   if (i < 0 || i >= player.queue.length) return;
+  restorePos = startAt;
   player.index = i;
   player.error = null;
   counted = false;
@@ -289,7 +290,6 @@ export async function toggle() {
   }
   const e = els[cur];
   if (!e.src) return loadIndex(player.index, true, restorePos);
-  restorePos = 0;
   if (e.paused) { if (ctx?.state === 'suspended') await ctx.resume(); e.play().catch((err) => { player.error = err.message; emit('state'); }); }
   else e.pause();
 }
@@ -299,7 +299,11 @@ export function prev() {
   if (player.time > 3 || player.index <= 0) { seek(0); return; }
   loadIndex(player.index - 1, true);
 }
-export function seek(sec) { const e = els[cur]; if (e.src) e.currentTime = Math.max(0, Math.min(sec, player.duration || sec)); emit('time'); }
+export function seek(sec) {
+  const e = els[cur], to = Math.max(0, Math.min(sec, player.duration || sec));
+  if (e.src) e.currentTime = to; else restorePos = to; // nothing loaded yet after a restart
+  emit('time');
+}
 export function jumpTo(i) { loadIndex(i, true); }
 export function setVolume(v) { player.volume = Math.max(0, Math.min(1, v)); player.muted = false; applyDsp(); emit('volume'); }
 export function toggleMute() { player.muted = !player.muted; applyDsp(); emit('volume'); }
@@ -330,6 +334,11 @@ export function moveInQueue(from, to) {
   else if (from < player.index && to >= player.index) player.index--;
   else if (from > player.index && to <= player.index) player.index++;
   persist(); emit('queue');
+}
+export function mergeHistory(items) {
+  const seen = new Set(player.history.map((h) => `${h.at}|${h.id}`));
+  player.history = [...player.history, ...items.filter((h) => !seen.has(`${h.at}|${h.id}`))].sort((a, b) => b.at - a.at).slice(0, 500);
+  persist();
 }
 export function clearQueue() {
   const t = player.queue[player.index];

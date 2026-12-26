@@ -432,16 +432,6 @@ export function analyze(input, sr, progress = () => {}) {
     if (ac3 > ac4 * 1.15 && ac3 > ac2) meter = 3;
   }
 
-  // distinct progression summary (most common 4-chord loop)
-  const seq = chords.filter((c) => c.chord !== 'N' && c.end - c.start > 0.4).map((c) => c.chord);
-  const loops = new Map();
-  for (let i = 0; i + 4 <= seq.length; i++) {
-    const k = seq.slice(i, i + 4).join(' – ');
-    if (new Set(seq.slice(i, i + 4)).size < 3) continue;
-    loops.set(k, (loops.get(k) || 0) + 1);
-  }
-  const topLoop = [...loops.entries()].sort((a, b) => b[1] - a[1])[0];
-  const uniq = new Map(); for (const c of chords) if (c.chord !== 'N') uniq.set(c.chord, (uniq.get(c.chord) || 0) + (c.end - c.start));
   progress(1);
 
   const share = (v) => v / bandTotal;
@@ -456,8 +446,7 @@ export function analyze(input, sr, progress = () => {}) {
     beats: beats.map((b) => Math.round(b * 1000) / 1000),
     key: { tonic: key.tonic, mode: key.mode, name: `${noteName(key.tonic, key.flats)} ${key.mode === 'major' ? '장조' : '단조'}`, short: noteName(key.tonic, key.flats) + (key.mode === 'minor' ? 'm' : ''), confidence: key.confidence, flats: key.flats },
     chords: chords.map((c) => ({ ...c, start: Math.round(c.start * 1000) / 1000, end: Math.round(c.end * 1000) / 1000 })),
-    progression: topLoop && topLoop[1] >= 2 ? topLoop[0] : null,
-    chordUsage: [...uniq.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([chord, sec]) => ({ chord, share: sec / duration })),
+    ...summarizeChords(chords, duration),
     loudness: { rms: db(rms), peak: db(peak), crest: db(peak) - db(rms), range: loudRange },
     brightness: centroidDen ? centroidNum / centroidDen : 0,
     bands: { sub: share(bandE[0]), bass: share(bandE[1]), mid: share(bandE[2]), presence: share(bandE[3]), air: share(bandE[4]) },
@@ -471,8 +460,41 @@ export function analyze(input, sr, progress = () => {}) {
   };
 }
 
+// most common 4-chord loop and how long each chord sounds
+export function summarizeChords(chords, duration) {
+  const seq = chords.filter((c) => c.chord !== 'N' && c.end - c.start > 0.4).map((c) => c.chord);
+  const loops = new Map();
+  for (let i = 0; i + 4 <= seq.length; i++) {
+    const k = seq.slice(i, i + 4).join(' – ');
+    if (new Set(seq.slice(i, i + 4)).size < 3) continue;
+    loops.set(k, (loops.get(k) || 0) + 1);
+  }
+  const top = [...loops.entries()].sort((a, b) => b[1] - a[1])[0];
+  const uniq = new Map();
+  for (const c of chords) if (c.chord !== 'N') uniq.set(c.chord, (uniq.get(c.chord) || 0) + (c.end - c.start));
+  return {
+    progression: top && top[1] >= 2 ? top[0] : null,
+    chordUsage: [...uniq.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([chord, sec]) => ({ chord, share: sec / duration })),
+  };
+}
+
 function autocorrAt(a, lag) {
   let s = 0, n = 0; const m = a.reduce((x, y) => x + y, 0) / a.length;
   for (let i = 0; i + lag < a.length; i++) { s += (a[i] - m) * (a[i + lag] - m); n++; }
   return n ? s / n : 0;
+}
+
+// ---------- the user's corrections ----------
+const overlap = (a, b) => Math.min(a.end, b.end) - Math.max(a.start, b.start);
+/** Edits are stored by time range, so they still land on the right chord if a later analysis moves a boundary. */
+export function applyChordEdits(an, edits) {
+  if (!edits?.length) return an;
+  const chords = an.chords.map((c) => {
+    const e = edits.find((x) => overlap(x, c) > 0.5 * Math.max(c.end - c.start, x.end - x.start));
+    if (!e || (e.root === c.root && e.q === c.q)) return c;
+    const auto = { root: c.root, q: c.q };
+    if (e.root < 0) return { ...c, chord: 'N', root: -1, q: '', roman: '', auto };
+    return { ...c, chord: chordName(e.root, e.q, an.key.flats), root: e.root, q: e.q, roman: romanNumeral(e.root, e.q, an.key), auto };
+  });
+  return { ...an, chords, ...summarizeChords(chords, an.duration) };
 }

@@ -18,6 +18,8 @@ export class Judge {
     this.steps = steps;
     this.level = level; // full: whole chord | root: root note only
     this.held = new Set(); // MIDI notes physically down
+    this.last = Infinity; // when repeating a section: nothing is asked after this step
+    this.onStep = null; // (step, 'clean' | 'retried' | 'skipped')
     this.reset(0);
   }
   reset(time = 0) {
@@ -27,7 +29,8 @@ export class Judge {
     this.dirty = false;
     this.stats = { clean: 0, retried: 0, skipped: 0, wrong: 0 };
   }
-  get step() { return this.steps[this.index] || null; }
+  goto(index) { this.index = index; this.got = new Set(); this.dirty = false; }
+  get step() { return (this.index <= this.last && this.steps[this.index]) || null; }
   get prev() { return this.steps[this.index - 1] || null; }
   need(step = this.step) { return !step ? [] : this.level === 'root' ? [step.chord.root] : step.need; }
   lead(step = this.step) {
@@ -63,9 +66,18 @@ export class Judge {
   release(note) { this.held.delete(note); }
   skip() { if (this.step) this.advance('skipped'); }
   advance(how) {
+    const step = this.steps[this.index];
     this.stats[how]++;
-    this.index++;
-    this.got = new Set();
-    this.dirty = false;
+    this.goto(this.index + 1);
+    this.onStep?.(step, how);
   }
+}
+
+/** Section of about `seconds` starting at step `from`, as first and last step index. */
+export function sectionFrom(steps, from, seconds) {
+  const a = Math.max(0, Math.min(from, steps.length - 1));
+  let b = a;
+  // a chord belongs to the section when most of it does; one chord alone is rarely worth repeating
+  while (b + 1 < steps.length && (b === a || (steps[b + 1].start + steps[b + 1].end) / 2 < steps[a].start + seconds)) b++;
+  return { a, b };
 }
