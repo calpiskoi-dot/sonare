@@ -422,6 +422,7 @@ input[type=range] { accent-color: var(--accent); }
   #tabbar button { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 10.5px; color: var(--text-3); }
   #tabbar button.active { color: var(--text); }
   #queuePanel.open { position: fixed; inset: 0; width: 100%; z-index: 45; }
+  #app:has(#queuePanel.open) { z-index: 41; } /* above the now playing screen */
   .qp-head, .qp-body { min-width: 0; }
   .np-body { flex-direction: column; gap: min(3vh, 22px); padding: 12px 28px 16px; justify-content: center; }
   /* takes the space the text leaves: shrinks on short screens instead of pushing the format badge into the controls */

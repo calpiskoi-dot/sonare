@@ -132,9 +132,19 @@ export function setDsp(patch) {
 }
 
 // ---------- loading ----------
-async function prepare(slot, t) {
-  if (preparedId[slot] === t.id && els[slot].src) return;
+const pending = [null, null]; // the file each element is waiting for; a newer request replaces it
+function prepare(slot, t) {
+  if (pending[slot]?.id === t.id) return pending[slot].done;
+  pending[slot] = null;
+  if (preparedId[slot] === t.id && els[slot].src) return Promise.resolve();
+  const job = { id: t.id };
+  job.done = fetchInto(slot, t, job).finally(() => { if (pending[slot] === job) pending[slot] = null; });
+  pending[slot] = job;
+  return job.done;
+}
+async function fetchInto(slot, t, job) {
   const file = await getTrackFile(t);
+  if (pending[slot] !== job) return; // files can arrive out of order when one is slow to read
   if (urls[slot]) URL.revokeObjectURL(urls[slot]);
   urls[slot] = URL.createObjectURL(file);
   preparedId[slot] = t.id;
@@ -142,8 +152,10 @@ async function prepare(slot, t) {
   els[slot].load();
 }
 
+let loadSeq = 0;
 async function loadIndex(i, autoplay = true, startAt = 0) {
   if (i < 0 || i >= player.queue.length) return;
+  const seq = ++loadSeq;
   restorePos = startAt;
   player.index = i;
   player.error = null;
@@ -157,12 +169,14 @@ async function loadIndex(i, autoplay = true, startAt = 0) {
     const other = 1 - cur;
     if (preparedId[other] === t.id && els[other].src) {
       els[cur].pause();
+      pending[other] = null;
       cur = other;
     } else {
       els[cur].pause();
       await prepare(cur, t);
-      if (!startAt && els[cur].readyState > 0) els[cur].currentTime = 0;
+      if (seq !== loadSeq) return; // another track was picked meanwhile
     }
+    if (!startAt && els[cur].readyState > 0) els[cur].currentTime = 0;
     if (startAt) {
       const e = els[cur];
       const seek = () => { e.currentTime = startAt; };
@@ -174,10 +188,12 @@ async function loadIndex(i, autoplay = true, startAt = 0) {
       await els[cur].play();
     }
   } catch (err) {
+    if (seq !== loadSeq) return;
     console.warn(err);
     player.error = err.name === 'NotSupportedError' ? '이 브라우저에서 재생할 수 없는 형식입니다' : (err.message || String(err));
     player.playing = false;
   }
+  if (seq !== loadSeq) return;
   player.loading = false;
   updateMediaSession();
   persist();
@@ -248,11 +264,8 @@ export async function playTracks(ids, start = 0, opts = {}) {
   let q = [...ids];
   let s = start;
   if (opts.shuffle || (player.shuffle && opts.shuffle !== false)) {
-    const first = q[s];
-    q = shuffleArr(q.filter((_, i) => i !== s));
-    if (opts.shuffle) q.unshift(q.splice(Math.floor(Math.random() * q.length), 1)[0] ?? first);
-    else q.unshift(first);
-    q = q.filter(Boolean);
+    if (opts.shuffle) q = shuffleArr(q);
+    else q = [q[s], ...shuffleArr(q.filter((_, i) => i !== s))];
     s = 0;
     if (opts.shuffle) { player.shuffle = true; }
   }

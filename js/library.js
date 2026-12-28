@@ -199,7 +199,8 @@ async function ingest(entries, rootId, progress, { complete = false } = {}) {
     try {
       const file = await e.getFile();
       const old = existing.get(e.path);
-      if (old && old.size === file.size && old.mtime === file.lastModified) continue;
+      // no duration: the file could not be read last time (e.g. not downloaded from iCloud yet), so try again
+      if (old?.duration && old.size === file.size && old.mtime === file.lastModified) continue;
       const m = await readTags(file, e.path);
       const t = {
         ...(old || {}),
@@ -323,7 +324,7 @@ export async function addDemo() {
     if (rec) applyRecord(t, rec);
   }
   const albums = new Map(tracks.map((t) => [t.albumKey, t]));
-  for (const [key, t] of albums) await saveArt(key, await demoCover(t.coverSeed, t.album, t.albumArtist || t.artist));
+  await Promise.all([...albums].map(async ([key, t]) => saveArt(key, await demoCover(t.coverSeed, t.album, t.albumArtist || t.artist))));
   await db.putMany('tracks', tracks);
   for (const t of tracks) lib.tracks.set(t.id, t);
   derive(); emit('import');
