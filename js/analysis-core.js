@@ -54,7 +54,7 @@ const FLAT = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
 const CHORD_TYPES = [
   { q: '', iv: [0, 4, 7], w: 1 },
   { q: 'm', iv: [0, 3, 7], w: 1 },
-  { q: '7', iv: [0, 4, 7, 10], w: 0.9 },
+  { q: '7', iv: [0, 4, 7, 10], w: 0.94 },
   { q: 'maj7', iv: [0, 4, 7, 11], w: 0.88 },
   { q: 'm7', iv: [0, 3, 7, 10], w: 0.9 },
   { q: 'dim', iv: [0, 3, 6], w: 0.88 },
@@ -437,7 +437,7 @@ export function analyze(input, sr, progress = () => {}) {
   const share = (v) => v / bandTotal;
   const hpTotal = hE + pE || 1;
   return {
-    version: 2,
+    version: 3,
     tuning: Math.round(tuning * 100),
     duration,
     tempo: Math.round(bpm * 10) / 10,

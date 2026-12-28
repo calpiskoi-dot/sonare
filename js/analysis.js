@@ -3,7 +3,7 @@ import { db } from './db.js';
 import { getTrackFile } from './library.js';
 import { applyChordEdits } from './analysis-core.js';
 
-const VERSION = 2; // 2: peak-picked, tuning-corrected chroma with per-song switching
+const VERSION = 3; // 3: dominant sevenths are no longer read as plain major chords
 const mem = new Map();
 const running = new Map();
 let worker = null, seq = 0;
