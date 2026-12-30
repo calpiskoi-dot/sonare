@@ -1251,15 +1251,20 @@ player.on((type) => {
   if (type === 'dsp' && openPop?.classList.contains('sp-pop')) closePop();
 });
 
-// Songs stuck at 0:00 are checked at the start, or once playback has unlocked the folder
-let sweeping = false;
 async function sweep() {
-  if (sweeping) return;
-  sweeping = true;
   try { const n = await sweepUnreadable(); if (n) toast(`재생할 수 없는 0:00 곡 ${fmtNum(n)}개를 뺐습니다. 설정에서 볼 수 있어요`); } catch (e) { console.warn(e); }
-  sweeping = false;
 }
-player.on((type) => { if (type === 'state' && player.playing) sweep(); });
+
+// An installed app can stay open for days: look for a new version when it comes back into view, and switch to it when nothing plays
+async function keepUpdated() {
+  const sw = navigator.serviceWorker, hadOne = !!sw.controller;
+  let ready = false;
+  const apply = () => { if (ready && !player.playing && !player.loading && !$('#practice').classList.contains('open') && !$('#importBar').classList.contains('show')) { ready = false; location.reload(); } };
+  sw.addEventListener('controllerchange', () => { if (hadOne) { ready = true; apply(); } });
+  document.addEventListener('visibilitychange', apply);
+  const reg = await sw.register('sw.js');
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+}
 
 // ---------- boot ----------
 async function boot() {
@@ -1308,7 +1313,7 @@ async function boot() {
   for (const r of lib.roots) if (r.kind === 'handle') ensurePermission(r, false);
   sweep();
   try {
-    if ('serviceWorker' in navigator && location.protocol !== 'file:' && window.top === window) navigator.serviceWorker.register('sw.js').catch(() => {});
+    if ('serviceWorker' in navigator && location.protocol !== 'file:' && window.top === window) keepUpdated().catch(() => {});
   } catch { /* sandboxed */ }
 }
 boot();
