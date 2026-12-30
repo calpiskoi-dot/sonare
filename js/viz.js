@@ -116,7 +116,7 @@ export function stopViz() {
  * Paint a blurred, darkened cover once into a tiny canvas that CSS scales up. A live CSS blur() behind
  * the bars is recomputed on the GPU for every frame, which is what limits high refresh rate displays.
  */
-export async function paintBackdrop(canvas, url) {
+export async function paintBackdrop(canvas, url, { blur = 80, over = Math.max(innerWidth, innerHeight) + 160, saturate = 1.4, brightness = 0.55 } = {}) {
   const img = new Image();
   img.src = url;
   try { await img.decode(); } catch { return; }
@@ -128,7 +128,7 @@ export async function paintBackdrop(canvas, url) {
   c.imageSmoothingQuality = 'high';
   c.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, S, S);
   const data = c.getImageData(0, 0, S, S), px = data.data;
-  const sigma = (80 * S) / (Math.max(innerWidth, innerHeight) + 160); // 80 px on screen
+  const sigma = (blur * S) / over; // in screen px, on a picture shown `over` px wide
   const R = Math.ceil(sigma * 3), kern = [];
   for (let i = -R; i <= R; i++) kern.push(Math.exp(-(i * i) / (2 * sigma * sigma)));
   const sum = kern.reduce((a, b) => a + b, 0);
@@ -146,7 +146,7 @@ export async function paintBackdrop(canvas, url) {
   }
   for (let i = 0; i < px.length; i += 4) {
     const l = 0.213 * a[i] + 0.715 * a[i + 1] + 0.072 * a[i + 2];
-    for (let ch = 0; ch < 3; ch++) px[i + ch] = Math.max(0, Math.min(255, l + (a[i + ch] - l) * 1.4)) * 0.55; // saturate 1.4, brightness .55
+    for (let ch = 0; ch < 3; ch++) px[i + ch] = Math.max(0, Math.min(255, l + (a[i + ch] - l) * saturate)) * brightness;
     px[i + 3] = 255;
   }
   c.putImageData(data, 0, 0);

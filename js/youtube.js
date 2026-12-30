@@ -2,7 +2,7 @@
 // Everything goes straight from this browser to Google. The OAuth client id is typed in by the user and stays on
 // this device: YouTube's rules don't allow API credentials in a public repository.
 import { db } from './db.js';
-import { lib, artUrl, setDescriber, songsChanged } from './library.js';
+import { lib, artUrl, thumbUrl, setDescriber, songsChanged } from './library.js';
 import { isYouTubeId, YT_PREFIX, LIKED, toVideo, toPlaylist, prune, apiError, isClientId } from './youtube-core.js';
 
 const SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
@@ -44,6 +44,8 @@ export function trackOf(id) {
 }
 /** Cover picture for an album key; YouTube songs use their own id as the key. */
 export async function coverUrl(key) { return isYouTubeId(key) ? trackOf(key).thumb || null : artUrl(key); }
+/** The same cover, small: for cards, rows and blurred backgrounds. */
+export async function smallCoverUrl(key) { return isYouTubeId(key) ? trackOf(key).thumb || null : thumbUrl(key); }
 
 /** What the player itself reports about a video: names links played without signing in, and keeps the songs people play fresh. */
 export function learnVideo(videoId, { title, author, duration }) {
