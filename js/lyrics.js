@@ -2,6 +2,7 @@
 import { db } from './db.js';
 import { getTrackFile, getSiblingText } from './library.js';
 import { readTags } from './tags.js';
+import { songFromTitle } from './youtube-core.js';
 
 const RECHECK = 7 * 86400000; // look again for lyrics that weren't online a week ago
 const mem = new Map();
@@ -57,7 +58,9 @@ async function fromSidecar(t) {
   } catch { return null; }
 }
 
-async function fromLrclib(t) {
+async function fromLrclib(song) {
+  const t = song.yt ? { ...songFromTitle(song.title, song.artist), duration: song.duration } : song;
+  if (!t.title) return null;
   if (!lyricsSettings.online || t.root === 'demo') return null;
   const base = 'https://lrclib.net/api';
   const artist = (t.artist || '').split(/,|&| feat\.? /i)[0].trim();
@@ -90,8 +93,8 @@ export async function getLyrics(t, { force = false } = {}) {
   }
   let res = null;
   if (t.demoLyrics) res = { ...parseLrc(t.demoLyrics), source: '데모' };
-  if (!res) { const e = await fromEmbedded(t); if (e) res = { ...e, source: '파일 태그' }; }
-  if (!res?.synced) { const s = await fromSidecar(t); if (s && (!res || s.synced)) res = { ...s, source: '.lrc 파일' }; }
+  if (!res && !t.yt) { const e = await fromEmbedded(t); if (e) res = { ...e, source: '파일 태그' }; }
+  if (!res?.synced && !t.yt) { const s = await fromSidecar(t); if (s && (!res || s.synced)) res = { ...s, source: '.lrc 파일' }; }
   let failed = false;
   if (!res?.synced) { const o = await fromLrclib(t); failed = !!o?.failed; if (o && !failed && (!res || o.synced)) res = o; }
   if (failed) return res || { none: true, failed }; // not cached, so the next look tries again

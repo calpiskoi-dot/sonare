@@ -53,6 +53,8 @@ const P = {
   video: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9v6l5-3z" fill="currentColor"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
 };
+/** YouTube's own icon, unaltered as its brand rules ask. It marks the songs that come from there. */
+export const ytMark = '<svg class="yt-mark" viewBox="0 3.5 24 17" role="img" aria-label="YouTube"><path fill="#fff" d="M9 8h7.5v8H9z"/><path fill="#f00" d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg>';
 export function icon(name, cls = '') {
   return `<svg class="ico ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[name] || ''}</svg>`;
 }
