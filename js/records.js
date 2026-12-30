@@ -26,8 +26,8 @@ export class RecordMatcher {
     for (const r of this.left.values()) { if (r.size) add(this.bySize, r.size, r); add(this.byTitle, titleKey(r), r); }
   }
   take(t) {
-    // A song whose file was never opened (iCloud) has no length and only a guessed title: go by size and file name
-    const guessed = (r) => t.unread || r.unread;
+    // A song whose file was never opened (iCloud) or could not be read has no length and only a guessed title: go by size and file name
+    const guessed = (r) => t.unread || r.unread || !r.duration;
     const usable = (r) => this.left.has(r.id) && (guessed(r) || sameLength(r, t));
     const size = (this.bySize.get(t.size) || []).filter(usable);
     const title = (this.byTitle.get(titleKey(t)) || []).filter((r) => usable(r) && !guessed(r) && sameNumber(r, t));

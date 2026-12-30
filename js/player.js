@@ -222,6 +222,11 @@ function fetchAhead() {
     }
   }, 1000);
 }
+lib.on((type, tracks) => {
+  if (type !== 'dropped') return;
+  const ids = new Set(tracks.map((t) => t.id));
+  for (let i = player.queue.length - 1; i >= 0; i--) if (ids.has(player.queue[i])) removeFromQueue(i);
+});
 player.on((type) => { if (type === 'queue') fetchAhead(); });
 lib.on((type) => { if (type === 'tags' || type === 'art') { updateMediaSession(); applyDsp(); } });
 

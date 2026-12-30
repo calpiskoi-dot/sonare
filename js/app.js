@@ -1,6 +1,6 @@
 import { icon } from './icons.js';
 import {
-  lib, loadLibrary, artUrl, addDirectory, setRootCloud, addFiles, addDemo, scanRoot, removeRoot, clearAll, canPickDirectory,
+  lib, loadLibrary, artUrl, addDirectory, setRootCloud, sweepUnreadable, addFiles, addDemo, scanRoot, removeRoot, clearAll, canPickDirectory,
   updateTracks, toggleArtistFav, createPlaylist, savePlaylist, deletePlaylist, norm, splitArtists, ensurePermission,
 } from './library.js';
 import {
@@ -239,12 +239,20 @@ async function moveInPlaylist(p, from, to) {
 function showInfo(t) {
   const m = $('#modal');
   const rows = [['제목', t.title], ['아티스트', t.artist], ['앨범', t.album], ['앨범 아티스트', t.albumArtist], ['작곡가', t.composer], ['장르', (t.genres || []).join(', ')], ['연도', t.year],
-    ['트랙', [t.discNo && `디스크 ${t.discNo}`, t.trackNo && `${t.trackNo}번`].filter(Boolean).join(' · ')], ['형식', fmtTrackFormat(t)], ['채널', t.channels], ['길이', t.unread && !t.duration ? '재생하면 표시됩니다' : fmtTime(t.duration)],
+    ['트랙', [t.discNo && `디스크 ${t.discNo}`, t.trackNo && `${t.trackNo}번`].filter(Boolean).join(' · ')], ['형식', fmtTrackFormat(t)], ['채널', t.channels], ['길이', t.duration ? fmtTime(t.duration) : t.unread ? '재생하면 표시됩니다' : '알 수 없음'],
     ['ReplayGain', t.rgTrack != null ? `${t.rgTrack} dB (트랙)${t.rgAlbum != null ? ` / ${t.rgAlbum} dB (앨범)` : ''}` : '없음'], ['재생 횟수', t.plays || 0], ['경로', t.path]];
   m.innerHTML = `<div class="dialog" style="width:min(560px,100%)"><h3>파일 정보</h3><div style="display:grid;grid-template-columns:110px 1fr;gap:8px 14px;font-size:13px">${rows.filter((r) => r[1] !== '' && r[1] != null).map((r) => `<div class="faint">${r[0]}</div><div style="overflow-wrap:anywhere">${esc(r[1])}</div>`).join('')}</div><div class="btn-row"><button class="btn" data-x>닫기</button></div></div>`;
   m.classList.add('open');
   $('[data-x]', m).onclick = () => { m.classList.remove('open'); };
   m.onclick = (e) => { if (e.target === m) m.classList.remove('open'); };
+}
+
+function showUnreadable(r) {
+  const m = $('#modal');
+  m.innerHTML = `<div class="dialog" style="width:min(560px,100%)"><h3>읽을 수 없어 뺀 파일</h3><p class="muted" style="font-size:13px">원본 파일은 그대로 있습니다. 파일을 고치거나 다시 받은 뒤 폴더를 다시 스캔하면 즐겨찾기와 재생 기록까지 함께 돌아옵니다.</p>
+    <div class="scroll" style="max-height:50vh;font-size:13px;line-height:1.8;overflow-wrap:anywhere">${Object.keys(r.unreadable || {}).sort(collator.compare).map((p) => `<div>${esc(p)}</div>`).join('')}</div><div class="btn-row"><button class="btn" data-x>닫기</button></div></div>`;
+  m.classList.add('open');
+  m.onclick = (e) => { if (e.target === m || e.target.closest('[data-x]')) m.classList.remove('open'); };
 }
 
 // ---------- components ----------
@@ -281,7 +289,7 @@ function trackRow(t, i, list, opts = {}) {
       ${opts.sub !== false ? `<div class="t-sub">${esc(t.artist)}${opts.cover && opts.compact ? ` · ${esc(t.album)}` : ''}</div>` : ''}</div></div>
     ${opts.album !== false ? `<div class="t-col t-album link" data-act="nav" data-href="/album/${enc(t.albumKey)}">${esc(t.album)}</div>` : ''}
     <div class="t-fmt">${esc(fmtTrackFormat(t))}</div>
-    <div class="t-dur">${t.unread && !t.duration ? `<span title="재생하면 iCloud에서 받아 곡 정보를 채웁니다">${icon('cloud')}</span>` : fmtTime(t.duration)}</div>
+    <div class="t-dur">${t.duration ? fmtTime(t.duration) : t.unread ? `<span title="재생하면 iCloud에서 받아 곡 정보를 채웁니다">${icon('cloud')}</span>` : '–'}</div>
     <div class="t-act"><button class="iconbtn sm fav-btn ${t.fav ? 'on' : ''}" data-act="fav-track" data-id="${esc(t.id)}" aria-label="즐겨찾기">${icon(t.fav ? 'heartFill' : 'heart')}</button><button class="iconbtn sm" data-act="track-menu" data-id="${esc(t.id)}" ${opts.reorder ? `data-pos="${i}"` : ''} aria-label="더 보기">${icon('more')}</button></div>
   </div>`;
 }
@@ -589,7 +597,7 @@ views.search = (q) => {
 views.settings = () => {
   const d = player.dsp;
   const sw = (on, act, extra = '') => `<button class="switch ${on ? 'on' : ''}" data-act="${act}" ${extra} role="switch" aria-checked="${on}"></button>`;
-  const roots = lib.roots.map((r) => `<div class="root-row">${icon(r.cloud ? 'cloud' : r.kind === 'handle' ? 'folder' : r.kind === 'demo' ? 'sparkle' : 'file')}<div style="flex:1;min-width:0"><div>${esc(r.name)}</div><div class="faint" style="font-size:12px">${r.kind === 'handle' ? '폴더 연결 (원본 위치에서 재생)' : r.kind === 'demo' ? '생성된 데모 음악' : '앱 저장공간에 복사됨'} · ${[...lib.tracks.values()].filter((t) => t.root === r.id).length}곡</div>
+  const roots = lib.roots.map((r) => `<div class="root-row">${icon(r.cloud ? 'cloud' : r.kind === 'handle' ? 'folder' : r.kind === 'demo' ? 'sparkle' : 'file')}<div style="flex:1;min-width:0"><div>${esc(r.name)}</div><div class="faint" style="font-size:12px">${r.kind === 'handle' ? '폴더 연결 (원본 위치에서 재생)' : r.kind === 'demo' ? '생성된 데모 음악' : '앱 저장공간에 복사됨'} · ${[...lib.tracks.values()].filter((t) => t.root === r.id).length}곡${Object.keys(r.unreadable || {}).length ? ` · <button class="linkbtn" data-act="show-unreadable" data-id="${r.id}">읽을 수 없어 뺀 파일 ${fmtNum(Object.keys(r.unreadable).length)}개</button>` : ''}</div>
       ${r.kind === 'handle' && (canPickCloud || r.cloud) ? `<div class="root-cloud">${sw(!!r.cloud, 'root-cloud', `data-id="${r.id}" aria-label="iCloud 곡을 재생할 때만 내려받기"`)}<span>iCloud 곡을 재생할 때만 내려받기<br><small>${r.cloud ? '아직 재생하지 않은 곡은 파일 이름으로 보입니다. 끄고 다시 스캔하면 모든 곡을 내려받아 정보를 읽습니다.' : '끄면 스캔할 때 iCloud 곡이 모두 내려받아질 수 있습니다.'}</small></span></div>` : ''}</div>
     ${r.kind === 'handle' ? `<button class="iconbtn" data-act="rescan" data-id="${r.id}" title="다시 스캔">${icon('refresh')}</button>` : ''}<button class="iconbtn" data-act="remove-root" data-id="${r.id}" title="제거">${icon('trash')}</button></div>`).join('');
   return `<div class="page settings"><div class="page-head"><h1 class="page-title">설정</h1></div>
@@ -1018,10 +1026,11 @@ async function runImport(fn, rethrowBlocked = false) {
   };
   try {
     const before = lib.tracks.size;
-    await fn(progress);
+    const res = await fn(progress);
     protectStorage();
     const added = lib.tracks.size - before;
-    toast(added > 0 ? `${fmtNum(added)}곡을 추가했습니다` : added < 0 ? `라이브러리를 새로 고쳤습니다. ${fmtNum(-added)}곡이 빠졌습니다` : '라이브러리를 새로 고쳤습니다');
+    const left = res?.skipped ? ` · 읽을 수 없는 파일 ${fmtNum(res.skipped)}개는 뺐습니다` : '';
+    toast((added > 0 ? `${fmtNum(added)}곡을 추가했습니다` : added < 0 ? `라이브러리를 새로 고쳤습니다. ${fmtNum(-added)}곡이 빠졌습니다` : '라이브러리를 새로 고쳤습니다') + left);
     if (location.hash.includes('settings') === false) go('/home');
   } catch (e) {
     bar.classList.remove('show');
@@ -1083,7 +1092,8 @@ const actions = {
     try { await runImport((p) => addDirectory(p), true); } catch { pickFiles(true); }
   },
   'add-dir-cloud': () => runImport((p) => addDirectory(p, { cloud: true })),
-  'root-cloud': (el) => { const r = lib.roots.find((x) => x.id === el.dataset.id); if (r) setRootCloud(r, !r.cloud); },
+  'root-cloud': (el) => { const r = lib.roots.find((x) => x.id === el.dataset.id); if (!r) return; const again = Object.keys(r.unreadable || {}).length; setRootCloud(r, !r.cloud).then(() => { if (again && r.cloud) runImport((p) => scanRoot(r, p)); }); },
+  'show-unreadable': (el) => { const r = lib.roots.find((x) => x.id === el.dataset.id); if (r) showUnreadable(r); },
   'add-dir-upload': () => pickFiles(true),
   'add-files': () => pickFiles(false),
   'add-demo': () => runImport(() => addDemo()),
@@ -1241,6 +1251,16 @@ player.on((type) => {
   if (type === 'dsp' && openPop?.classList.contains('sp-pop')) closePop();
 });
 
+// Songs stuck at 0:00 are checked at the start, or once playback has unlocked the folder
+let sweeping = false;
+async function sweep() {
+  if (sweeping) return;
+  sweeping = true;
+  try { const n = await sweepUnreadable(); if (n) toast(`재생할 수 없는 0:00 곡 ${fmtNum(n)}개를 뺐습니다. 설정에서 볼 수 있어요`); } catch (e) { console.warn(e); }
+  sweeping = false;
+}
+player.on((type) => { if (type === 'state' && player.playing) sweep(); });
+
 // ---------- boot ----------
 async function boot() {
   applyTheme();
@@ -1286,6 +1306,7 @@ async function boot() {
   hydrate($('#nowbar'));
   // re-check folder permission lazily (Chromium asks again after restart)
   for (const r of lib.roots) if (r.kind === 'handle') ensurePermission(r, false);
+  sweep();
   try {
     if ('serviceWorker' in navigator && location.protocol !== 'file:' && window.top === window) navigator.serviceWorker.register('sw.js').catch(() => {});
   } catch { /* sandboxed */ }

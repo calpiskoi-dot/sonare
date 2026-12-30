@@ -186,10 +186,27 @@ const guessTags = async (path) => ({ ...(await readTags(new Blob([]), path)), lo
 
 // cloud: macOS downloads an iCloud file as soon as its contents are read, and a page can't tell which files are
 // only in iCloud. So a scan looks at names, sizes and dates only; tags are read when the song is first played.
-async function ingest(entries, rootId, progress, { complete = false, cloud = false } = {}) {
+// Seconds, 0 when it plays but the length is unknown, null when this browser can't play the file at all
+async function playableLength(file) {
+  try { if (!(await file.slice(0, 1).arrayBuffer()).byteLength) return null; } catch { return null; }
+  const el = new Audio(), url = URL.createObjectURL(file);
+  try {
+    return await new Promise((resolve) => {
+      el.onloadedmetadata = () => resolve(isFinite(el.duration) ? el.duration : 0);
+      el.onerror = () => resolve(null);
+      setTimeout(resolve, 8000, 0); // no answer is not a reason to drop a song
+      el.preload = 'metadata';
+      el.src = url;
+    });
+  } finally { el.onerror = null; el.removeAttribute('src'); el.load(); URL.revokeObjectURL(url); }
+}
+const signature = (f) => `${f.size}|${f.lastModified}`;
+
+// root.unreadable: path -> signature of the files left out of the library because they can't be played
+async function ingest(entries, root, progress, { complete = false, cloud = false } = {}) {
   // complete: entries is everything under this root, so files missing from it have moved or gone
   // entries: [{path, getFile: async () => File, copyBlob: bool}]
-  const existing = new Map([...lib.tracks.values()].filter((t) => t.root === rootId).map((t) => [t.path, t]));
+  const existing = new Map([...lib.tracks.values()].filter((t) => t.root === root.id).map((t) => [t.path, t]));
   const covers = new Map(); // dir -> getFile
   const audio = [];
   for (const e of entries) {
@@ -197,6 +214,7 @@ async function ingest(entries, rootId, progress, { complete = false, cloud = fal
     if (COVER_NAMES.test(name)) { if (!covers.has(dirOf(e.path))) covers.set(dirOf(e.path), e.getFile); }
     else if (isAudioName(name)) audio.push(e);
   }
+  const rootId = root.id, skipped = {}, dropped = [];
   const seen = new Set();
   const present = new Set(audio.map((e) => e.path));
   const moved = new RecordMatcher(complete ? [...existing.values()].filter((t) => !present.has(t.path)) : []);
@@ -221,7 +239,13 @@ async function ingest(entries, rootId, progress, { complete = false, cloud = fal
         batch.push(old);
         continue;
       }
+      if (cloud && root.unreadable?.[e.path] === signature(file)) { skipped[e.path] = signature(file); continue; }
       const m = cloud ? await guessTags(e.path) : await readTags(file, e.path);
+      if (!cloud && !m.duration) {
+        const len = await playableLength(file);
+        if (len === null) { skipped[e.path] = signature(file); if (old) dropped.push(old); continue; }
+        m.duration = len;
+      }
       const t = {
         ...(old || {}),
         id: old?.id, root: rootId, path: e.path, size: file.size, mtime: file.lastModified,
@@ -256,7 +280,48 @@ async function ingest(entries, rootId, progress, { complete = false, cloud = fal
   if (batch.length) await db.putMany('tracks', batch);
   if (foundAgain.size) await db.put('kv', (await loadLost()).filter((r) => !foundAgain.has(r.id)), 'lost');
   const gone = complete ? [...existing.values()].filter((t) => !seen.has(t.path) && !revived.has(t.id)) : [];
-  return { gone };
+  // files added one by one don't say anything about the ones added before
+  const before = complete ? {} : Object.fromEntries(Object.entries(root.unreadable || {}).filter(([p]) => !seen.has(p)));
+  root.unreadable = { ...before, ...skipped };
+  await db.put('roots', root);
+  if (dropped.length) await drop(dropped);
+  return { gone, skipped: Object.keys(skipped).length };
+}
+
+// Takes songs that can't be played out of the library. The files stay, and so do the records for when they work again.
+async function drop(tracks) {
+  await forget(tracks);
+  derive(); emit('dropped', tracks);
+}
+
+/** Checks the songs without a length that are already in the library: fills in the length, or drops the song. */
+const swept = new Set();
+let scanning = 0;
+export async function sweepUnreadable() {
+  let count = 0;
+  for (const root of [...lib.roots]) {
+    if (root.kind === 'demo' || swept.has(root.id) || scanning) continue;
+    const blank = [...lib.tracks.values()].filter((t) => t.root === root.id && !t.duration && !t.unread);
+    if (!blank.length) continue;
+    if (!(await ensurePermission(root, false))) continue; // tried again once music plays
+    if (root.kind === 'handle') { try { await root.handle.entries().next(); } catch { continue; } } // the disk is away
+    swept.add(root.id);
+    const bad = [];
+    for (const t of blank) {
+      let file = null, len = null;
+      try {
+        file = await getTrackFile(t);
+        len = await playableLength(file);
+      } catch { if (root.cloud) continue; } // probably just offline
+      if (lib.tracks.get(t.id) !== t || t.duration) continue; // a scan or a removal got here first
+      if (len === null) { bad.push(t); (root.unreadable ||= {})[t.path] = file ? signature(file) : ''; } else if (len) { t.duration = len; saveTrack(t); }
+    }
+    if (!bad.length) { derive(); emit('meta'); continue; }
+    await db.put('roots', root);
+    await drop(bad);
+    count += bad.length;
+  }
+  return count;
 }
 
 export async function addDirectory(progress, { cloud = false } = {}) {
@@ -265,10 +330,11 @@ export async function addDirectory(progress, { cloud = false } = {}) {
   const root = { id, name: handle.name, handle, kind: 'handle', added: Date.now(), cloud };
   await db.put('roots', root);
   lib.roots.push(root);
-  await scanRoot(root, progress);
+  return scanRoot(root, progress);
 }
 export async function setRootCloud(root, cloud) {
   root.cloud = cloud;
+  root.unreadable = {}; // some may only have failed to download
   await db.put('roots', root);
   if (cloud) { // songs an earlier scan failed to read get their tags when they are played
     const blank = [...lib.tracks.values()].filter((t) => t.root === root.id && !t.duration);
@@ -291,9 +357,12 @@ export async function scanRoot(root, progress) {
   progress?.(0, 0, '파일 목록을 읽는 중…');
   const entries = [];
   for await (const e of walk(root.handle)) entries.push({ path: e.path, getFile: () => e.handle.getFile() });
-  const { gone } = await ingest(entries, root.id, progress, { complete: true, cloud: !!root.cloud });
-  if (gone.length) await forget(gone);
-  derive(); emit('import');
+  scanning++;
+  try {
+    const { gone, skipped } = await ingest(entries, root, progress, { complete: true, cloud: !!root.cloud });
+    if (gone.length) await forget(gone);
+    return { skipped };
+  } finally { scanning--; derive(); emit('import'); }
 }
 
 // Fallback (Safari, iOS, Firefox): copy chosen files into IndexedDB so they survive reloads.
@@ -314,8 +383,9 @@ export async function addFiles(fileList, progress) {
     getFile: async () => f,
     copyBlob: true,
   }));
-  await ingest(entries, root.id, progress);
+  const { skipped } = await ingest(entries, root, progress);
   derive(); emit('import');
+  return { skipped };
 }
 
 async function forget(tracks) {
@@ -394,11 +464,24 @@ async function fetchCloudFile(root, t) {
   const pull = async () => { await (await h.getFile()).slice(0, 1).arrayBuffer(); };
   try { await pull().catch(pull); } catch { throw new Error('iCloud에서 곡을 받지 못했습니다. 인터넷 연결을 확인하고 다시 재생해 주세요'); }
   const file = await h.getFile(); // a File from before the download can go stale
-  if (t.unread) await fillTags(t, file, dir).catch((e) => console.warn('tags not filled', t.path, e));
+  if (t.unread) {
+    const ok = await fillTags(root, t, file, dir).catch((e) => { console.warn('tags not filled', t.path, e); return true; });
+    if (!ok) throw new Error('재생할 수 없는 파일이라 라이브러리에서 뺐습니다');
+  }
   return file;
 }
-async function fillTags(t, file, dir) {
+// false when the file turned out not to be playable and the song was dropped
+async function fillTags(root, t, file, dir) {
   const m = await readTags(file, t.path);
+  if (!m.duration) {
+    m.duration = await playableLength(file);
+    if (m.duration === null) {
+      (root.unreadable ||= {})[t.path] = signature(file);
+      await db.put('roots', root);
+      if (lib.tracks.get(t.id) === t) await drop([t]);
+      return false;
+    }
+  }
   const was = { album: t.albumKey, artist: norm(t.artist) };
   Object.assign(t, tagFields(m), { size: file.size, mtime: file.lastModified, unread: false });
   t.albumKey = albumKeyFor(t);
@@ -410,10 +493,11 @@ async function fillTags(t, file, dir) {
     s.albumKey = albumKeyFor(s);
     changed.push(s);
   }
-  if (lib.tracks.get(t.id) !== t) return; // removed from the library meanwhile
+  if (lib.tracks.get(t.id) !== t) return true; // removed from the library meanwhile
   await db.putMany('tracks', changed);
   derive(); emit('tags', { was, now: { album: t.albumKey, artist: norm(splitArtists(t.artist)[0]) } });
   fillArt(t.albumKey, m.picture, dir).catch(() => {}); // a cover file may be in iCloud too; the song doesn't wait for it
+  return true;
 }
 async function fillArt(albumKey, picture, dir) {
   if (await db.get('art', albumKey)) return;
