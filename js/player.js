@@ -1,6 +1,9 @@
 // Playback engine: queue, transport, near-gapless preloading, DSP (EQ + leveling),
 // radio continuation, signal path, output devices, Media Session.
-import { lib, getTrackFile, isCloudTrack, markPlayed, artUrl, norm, splitArtists } from './library.js';
+import { lib, getTrackFile, isCloudTrack, markPlayed, norm, splitArtists } from './library.js';
+import { trackOf, coverUrl } from './youtube.js';
+import { isYouTubeId } from './youtube-core.js';
+import { ytMedia } from './youtube-player.js';
 
 export const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
@@ -38,19 +41,21 @@ export const player = {
   history: saved.history || [],
   error: null,
   on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-  get current() { return lib.tracks.get(this.queue[this.index]) || null; },
-  get time() { return holdsCurrent() && els[cur].readyState ? els[cur].currentTime || 0 : restorePos; },
-  get duration() { const d = holdsCurrent() ? els[cur].duration : NaN; return isFinite(d) && d > 0 ? d : this.current?.duration || 0; },
+  get current() { return trackOf(this.queue[this.index]) || null; },
+  get time() { return holdsCurrent() && media[cur].readyState ? media[cur].currentTime || 0 : restorePos; },
+  get duration() { const d = holdsCurrent() ? media[cur].duration : NaN; return isFinite(d) && d > 0 ? d : this.current?.duration || 0; },
 };
 
 // ---------- elements ----------
 const els = [new Audio(), new Audio()];
 for (const e of els) { e.preload = 'auto'; e.crossOrigin = 'anonymous'; e.setAttribute('playsinline', ''); }
+const YT_SLOT = 2; // YouTube songs play in YouTube's own player, outside the DSP graph
+const media = [...els, ytMedia];
 let cur = 0;
 const urls = [null, null];
-let preparedId = [null, null];
+let preparedId = [null, null, null];
 // while a file is on its way the element still holds the previous song
-const holdsCurrent = () => !!els[cur].src && preparedId[cur] === player.queue[player.index];
+const holdsCurrent = () => !!media[cur].src && preparedId[cur] === player.queue[player.index];
 let counted = false;
 let restorePos = saved.position || 0;
 
@@ -125,6 +130,7 @@ export function applyDsp() {
       e.volume = Math.min(1, vol * vol * 10 ** (Math.min(0, levelGainDb(t)) / 20));
     });
   }
+  ytMedia.volume = vol * vol;
   persist();
   emit('dsp');
 }
@@ -135,17 +141,18 @@ export function setDsp(patch) {
 }
 
 // ---------- loading ----------
-const pending = [null, null]; // the file each element is waiting for; a newer request replaces it
+const pending = [null, null, null]; // the file each element is waiting for; a newer request replaces it
 function prepare(slot, t) {
   if (pending[slot]?.id === t.id) return pending[slot].done;
   pending[slot] = null;
-  if (preparedId[slot] === t.id && els[slot].src) return Promise.resolve();
+  if (preparedId[slot] === t.id && media[slot].src) return Promise.resolve();
   const job = { id: t.id };
   job.done = fetchInto(slot, t, job).finally(() => { if (pending[slot] === job) pending[slot] = null; });
   pending[slot] = job;
   return job.done;
 }
 async function fetchInto(slot, t, job) {
+  if (slot === YT_SLOT) { preparedId[slot] = t.id; ytMedia.src = t.videoId; return; }
   const file = await getTrackFile(t);
   if (pending[slot] !== job) return; // files can arrive out of order when one is slow to read
   if (urls[slot]) URL.revokeObjectURL(urls[slot]);
@@ -169,29 +176,29 @@ async function loadIndex(i, autoplay = true, startAt = 0) {
   if (!t) return;
   player.loading = true; emit('state');
   try {
-    // if the other element already holds this track (preloaded), swap to it
-    const other = 1 - cur;
-    if (preparedId[other] === t.id && els[other].src) {
-      els[cur].pause();
+    // if another element already holds this track (preloaded), swap to it
+    const other = t.yt ? -1 : [0, 1].find((s) => s !== cur && preparedId[s] === t.id && els[s].src) ?? -1;
+    media[cur].pause();
+    if (other >= 0) {
       pending[other] = null;
       cur = other;
     } else {
-      els[cur].pause();
+      if (t.yt) cur = YT_SLOT; else if (cur === YT_SLOT) cur = 0;
       const slow = setTimeout(() => { if (seq === loadSeq) { player.fetching = true; emit('state'); } }, 400);
       try { await prepare(cur, t); } finally { clearTimeout(slow); if (seq === loadSeq) player.fetching = false; }
       if (seq !== loadSeq) return; // another track was picked meanwhile
     }
     const from = restorePos; // may have been moved while the file was on its way
-    if (!from && els[cur].readyState > 0) els[cur].currentTime = 0;
+    if (!from && media[cur].readyState > 0) media[cur].currentTime = 0;
     if (from) {
-      const e = els[cur];
+      const e = media[cur];
       const seek = () => { e.currentTime = from; };
-      if (e.readyState >= 1) seek(); else e.addEventListener('loadedmetadata', seek, { once: true });
+      if (e.readyState >= 1 || t.yt) seek(); else e.addEventListener('loadedmetadata', seek, { once: true });
     }
     applyDsp();
     if (autoplay) {
-      if (ctx?.state === 'suspended') await ctx.resume();
-      await els[cur].play();
+      if (ctx?.state === 'suspended' && !t.yt) await ctx.resume();
+      await media[cur].play();
     }
   } catch (err) {
     if (seq !== loadSeq) return;
@@ -247,14 +254,14 @@ function nextIndex(manual) {
 }
 
 function bindEvents(e, slot) {
-  e.addEventListener('play', () => { if (slot === cur) { player.playing = true; emit('state'); setPlaybackState(); } });
+  e.addEventListener('play', () => { if (slot === cur) { player.playing = true; if (e === ytMedia) player.error = null; emit('state'); setPlaybackState(); } });
   e.addEventListener('pause', () => { if (slot === cur) { player.playing = false; emit('state'); setPlaybackState(); persist(); } });
   e.addEventListener('timeupdate', () => {
     if (slot !== cur || !holdsCurrent()) return;
     emit('time');
     const t = player.current;
     if (!t) return;
-    if (!counted && e.currentTime > Math.min(30, (player.duration || 60) / 2)) {
+    if (!counted && !t.yt && e.currentTime > Math.min(30, (player.duration || 60) / 2)) {
       counted = true;
       markPlayed(t);
       player.history.unshift({ id: t.id, at: Date.now() });
@@ -264,8 +271,8 @@ function bindEvents(e, slot) {
     const remaining = player.duration - e.currentTime;
     if (remaining < 20 && player.repeat !== 'one') {
       const ni = player.index + 1 < player.queue.length ? player.index + 1 : player.repeat === 'all' ? 0 : -1;
-      const nt = lib.tracks.get(player.queue[ni]);
-      if (nt && preparedId[1 - cur] !== nt.id) prepare(1 - cur, nt).then(applyDsp).catch(() => {});
+      const nt = lib.tracks.get(player.queue[ni]), spare = cur === YT_SLOT ? 0 : 1 - cur;
+      if (nt && preparedId[spare] !== nt.id) prepare(spare, nt).then(applyDsp).catch(() => {});
     }
     if ('mediaSession' in navigator && navigator.mediaSession.setPositionState && player.duration) {
       try { navigator.mediaSession.setPositionState({ duration: player.duration, position: Math.min(e.currentTime, player.duration), playbackRate: 1 }); } catch { /* ignore */ }
@@ -280,13 +287,18 @@ function bindEvents(e, slot) {
   });
   e.addEventListener('error', () => {
     if (slot !== cur || !e.src) return;
-    player.error = '재생 오류: 이 브라우저가 해당 파일을 디코딩하지 못했습니다';
+    player.error = e === ytMedia ? e.message : '재생 오류: 이 브라우저가 해당 파일을 디코딩하지 못했습니다';
     player.playing = false; player.loading = false;
     emit('state');
+    if (e === ytMedia && player.index + 1 < player.queue.length) { // deleted or not allowed here: go on after the message was readable
+      const seq = loadSeq;
+      setTimeout(() => { if (seq === loadSeq && player.error && !player.playing) next(); }, 3000);
+    }
   });
+  e.addEventListener('blocked', () => { if (slot === cur) { player.error = e.message; player.playing = false; emit('state'); } });
   e.addEventListener('loadedmetadata', () => { if (slot === cur) emit('time'); });
 }
-els.forEach(bindEvents);
+media.forEach(bindEvents);
 
 // ---------- public transport ----------
 export async function playTracks(ids, start = 0, opts = {}) {
@@ -331,20 +343,20 @@ export async function toggle() {
     if (all.length) return playTracks(shuffleArr(all));
     return;
   }
-  const e = els[cur];
+  const e = media[cur];
   if (player.loading && !holdsCurrent()) return; // it starts by itself once the file is here
   if (!holdsCurrent()) return loadIndex(player.index, true, restorePos);
-  if (e.paused) { if (ctx?.state === 'suspended') await ctx.resume(); e.play().catch((err) => { player.error = err.message; emit('state'); }); }
+  if (e.paused) { if (ctx?.state === 'suspended' && e !== ytMedia) await ctx.resume(); e.play().catch((err) => { player.error = err.message; emit('state'); }); }
   else e.pause();
 }
-export function pause() { els[cur].pause(); }
+export function pause() { media[cur].pause(); }
 export function next() { const ni = nextIndex(true); if (ni >= 0) loadIndex(ni, true); }
 export function prev() {
   if (player.time > 3 || player.index <= 0) { seek(0); return; }
   loadIndex(player.index - 1, true);
 }
 export function seek(sec) {
-  const e = els[cur], to = Math.max(0, Math.min(sec, player.duration || sec));
+  const e = media[cur], to = Math.max(0, Math.min(sec, player.duration || sec));
   if (holdsCurrent()) e.currentTime = to; else restorePos = to; // nothing loaded yet after a restart
   emit('time');
 }
@@ -390,6 +402,17 @@ export function clearQueue() {
   player.index = t ? 0 : -1;
   player.radioFrom = -1;
   persist(); emit('queue');
+}
+/** Signing out of YouTube: its songs leave the queue, the others stay. */
+export function dropYouTubeSongs() {
+  const current = player.current;
+  if (current?.yt) { loadSeq++; media[cur].pause(); restorePos = 0; player.playing = player.loading = false; player.error = null; }
+  const stays = (id) => !isYouTubeId(id);
+  const before = player.queue.slice(0, player.index).filter(stays).length;
+  if (player.radioFrom > 0) player.radioFrom = player.queue.slice(0, player.radioFrom).filter(stays).length;
+  player.queue = player.queue.filter(stays);
+  player.index = Math.min(before, player.queue.length - 1);
+  persist(); emit(current?.yt ? 'track' : 'queue');
 }
 
 function shuffleArr(a) {
@@ -447,7 +470,7 @@ export const QUALITY = {
 };
 export function signalPath() {
   const t = player.current;
-  if (!t) return null;
+  if (!t || t.yt) return null; // nothing is known about what YouTube's player does with the sound
   const stages = [];
   const fmtRate = (r) => (r ? (r / 1000).toString().replace(/\.0$/, '') + 'kHz' : '');
   const srcQ = t.lossless ? 'lossless' : (t.bitrate || 0) >= 256 ? 'high' : 'low';
@@ -483,6 +506,7 @@ export async function setOutput(id) {
   persist(); emit('state');
 }
 export function outputLabel() {
+  if (player.current?.yt) return '시스템 기본 출력'; // YouTube's player can't be sent to another device
   const d = outputs.find((o) => o.deviceId === player.sinkId);
   if (d?.label) return d.label;
   return isIOS ? '이 iPhone' : '시스템 기본 출력';
@@ -492,7 +516,7 @@ export function outputLabel() {
 async function updateMediaSession() {
   const t = player.current;
   if (!('mediaSession' in navigator) || !t) return;
-  const art = await artUrl(t.albumKey);
+  const art = await coverUrl(t.albumKey);
   navigator.mediaSession.metadata = new MediaMetadata({
     title: t.title, artist: t.artist, album: t.album,
     artwork: art ? [{ src: art, sizes: '512x512' }] : [],

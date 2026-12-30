@@ -5,13 +5,16 @@ import {
 } from './library.js';
 import {
   player, initPlayer, playTracks, playNext, addToQueue, startRadio, toggle, next, prev, seek, jumpTo, setVolume, toggleMute,
-  setShuffle, cycleRepeat, setRadio, removeFromQueue, moveInQueue, clearQueue, signalPath, QUALITY, setDsp, EQ_FREQS, EQ_PRESETS,
+  pause, dropYouTubeSongs, setShuffle, cycleRepeat, setRadio, removeFromQueue, moveInQueue, clearQueue, signalPath, QUALITY, setDsp, EQ_FREQS, EQ_PRESETS,
   refreshOutputs, outputs, setOutput, canSelectOutput, outputLabel, isIOS, graphActive,
 } from './player.js';
 import { renderPanel, updateLive, TABS, lyricsSettings } from './insights.js';
 import { openPractice, practicePage } from './practice.js';
 import { loadPracticeLog, clearLog } from './practice-log.js';
 import { downloadBackup, restoreBackup } from './backup.js';
+import { yt, trackOf, coverUrl, loadYouTube, wipe as wipeYouTube } from './youtube.js';
+import { ytMedia } from './youtube-player.js';
+import { youtubePage, youtubeListPage, watchUrl, ytActions, submitYouTube, preloadYouTube } from './youtube-page.js';
 import { mountViz, kickViz, stopViz, paintBackdrop } from './viz.js';
 
 // ---------- helpers ----------
@@ -73,7 +76,7 @@ const io = new IntersectionObserver((entries) => {
 async function loadCover(el) {
   const key = el.dataset.art;
   if (!key || el.querySelector('img')) return;
-  const url = await artUrl(key);
+  const url = await coverUrl(key);
   if (!url) return;
   const img = new Image();
   img.decoding = 'async';
@@ -109,6 +112,8 @@ function showPop(html, anchor, cls = '') {
   let x = Math.min(r.left, innerWidth - w - 10);
   let y = r.bottom + 6;
   if (y + h > innerHeight - 10) y = Math.max(10, r.top - h - 6);
+  const v = videoShown() && $('#ytDock').getBoundingClientRect(); // nothing may cover a YouTube video
+  if (v && x < v.right && x + w > v.left && y < v.bottom && y + h > v.top && v.left - w - 10 > 10) x = v.left - w - 10;
   el.style.left = Math.max(10, x) + 'px';
   el.style.top = y + 'px';
   openPop = el;
@@ -197,7 +202,19 @@ function albumMenu(anchor, key) {
     { icon: 'artist', label: '아티스트로 이동', fn: () => go(`/artist/${enc(norm(splitArtists(a.albumArtist)[0] || a.albumArtist))}`) },
   ]);
 }
+function youtubeMenu(anchor, id) {
+  const t = trackOf(id);
+  menu(anchor, [
+    ...(t.embeddable ? [
+      { icon: 'play', label: '지금 재생', fn: () => playTracks([id], 0, { shuffle: false }) },
+      { icon: 'playNext', label: '다음에 재생', fn: () => { playNext([id]); toast('다음 곡으로 추가했습니다'); } },
+      { icon: 'addQueue', label: '대기열에 추가', fn: () => { addToQueue([id]); toast('대기열에 추가했습니다'); } },
+      '-'] : []),
+    { icon: 'expand', label: 'YouTube에서 열기', fn: () => { pause(); window.open(watchUrl(t), '_blank', 'noopener'); } },
+  ]);
+}
 function trackMenu(anchor, id, pos = -1) {
+  if (trackOf(id)?.yt) return youtubeMenu(anchor, id);
   const t = lib.tracks.get(id);
   if (!t) return;
   const pl = pos >= 0 && lib.playlists.find((p) => p.id === parseHash().arg);
@@ -574,6 +591,8 @@ views.practice = () => {
   return html(trackList(list, 'practice', { cover: true, album: false, compact: true, act: 'practice' }));
 };
 
+views.youtube = (q, id) => (id ? youtubeListPage(id, state, playingMark) : youtubePage(q, state, playingMark));
+
 views.search = (q) => {
   const term = norm(q.q || '');
   if (!term) return `<div class="page"><div class="page-head"><h1 class="page-title">검색</h1></div><p class="muted">아티스트, 앨범, 트랙, 작곡가, 장르를 검색할 수 있습니다.</p></div>`;
@@ -681,6 +700,7 @@ function render(keepScroll = false) {
   $$('.nav-item[data-href], #tabbar [data-href]').forEach((b) => b.classList.toggle('active', b.dataset.href === '/' + section));
   if (r.name === 'search' && $('#search').value !== (r.q.q || '')) $('#search').value = r.q.q || '';
   if (r.name === 'settings') updateStorage();
+  if (r.name === 'youtube') preloadYouTube(r);
   onScroll();
 }
 let navTypeBack = false;
@@ -721,7 +741,7 @@ function followRename({ was, now }) {
   currentPath = parseHash().path;
 }
 // changes when a song's tags arrive after it was picked
-const shownAs = (t) => (t ? t.id + (t.unread ? '|unread' : '') : '');
+const shownAs = (t) => (t ? t.id + (t.unread ? '|unread' : '') + (t.yt ? `|${t.title}` : '') : '');
 
 // ---------- sidebar ----------
 function sidebarHtml() {
@@ -741,6 +761,7 @@ function sidebarHtml() {
     ${item('/playlists', 'playlist', '플레이리스트', lib.playlists.length)}
     ${item('/history', 'history', '재생 기록')}
     ${item('/practice', 'piano', '피아노 연습')}
+    ${item('/youtube', 'video', 'YouTube')}
     </div>
     <div class="sidebar-foot">${item('/settings', 'settings', '설정')}</div>`;
 }
@@ -773,6 +794,7 @@ function nowbarHtml() {
   <div class="mini-progress"><div id="miniFill"></div></div>`;
 }
 let lastShown = null;
+const nowLine = (t) => [t.artist, t.album].filter(Boolean).join(' — ');
 async function updateNowbar() {
   const t = player.current;
   $('#playBtn').innerHTML = icon(player.playing ? 'pause' : 'play');
@@ -787,13 +809,13 @@ async function updateNowbar() {
   if (shownAs(t) !== lastShown) {
     lastShown = shownAs(t);
     $('#nbTitle').textContent = t ? t.title : '재생 중인 곡 없음';
-    if (!player.error) $('#nbSub').textContent = t ? `${t.artist} — ${t.album}` : '';
+    if (!player.error) $('#nbSub').textContent = t ? nowLine(t) : '';
     const c = $('#nbCover');
     c.dataset.art = t?.albumKey || '';
     c.innerHTML = '<div class="ph">♪</div>';
     if (t) loadCover(c);
-    document.title = t ? `${t.title} · ${t.artist}` : 'Sonare';
-  } else if (!player.error && t) $('#nbSub').textContent = `${t.artist} — ${t.album}`;
+    document.title = t ? [t.title, t.artist].filter(Boolean).join(' · ') : 'Sonare';
+  } else if (!player.error && t) $('#nbSub').textContent = nowLine(t);
   if (player.fetching && !player.error) $('#nbSub').textContent = FETCHING;
   updateTime();
 }
@@ -847,15 +869,16 @@ function renderQueue() {
   const p = $('#queuePanel');
   p.classList.toggle('open', queueOpen);
   $('#queueBtn').classList.toggle('on', queueOpen);
+  placeVideo();
   if (!queueOpen) return;
   const q = player.queue;
   const rf = player.radioFrom;
   const item = (id, i) => {
-    const t = lib.tracks.get(id);
+    const t = trackOf(id);
     if (!t) return '';
     return `<div class="q-item ${i === player.index ? 'current' : ''} ${i < player.index ? 'past' : ''}" data-act="q-jump" data-i="${i}" draggable="true" data-qi="${i}">
-      ${coverHtml(t.albumKey, t.album)}<div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-sub">${esc(t.artist)}</div></div>
-      <span class="faint" style="font-size:12px">${fmtTime(t.duration)}</span>
+      ${coverHtml(t.albumKey, t.album)}<div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-sub">${esc(t.artist)}${t.yt ? ' · YouTube' : ''}</div></div>
+      <span class="faint" style="font-size:12px">${t.duration ? fmtTime(t.duration) : '–'}</span>
       ${i !== player.index ? `<button class="iconbtn sm" data-act="q-remove" data-i="${i}" aria-label="제거">${icon('close')}</button>` : ''}</div>`;
   };
   const past = q.slice(Math.max(0, player.index - 3), player.index).map((id, k) => item(id, Math.max(0, player.index - 3) + k)).join('');
@@ -863,7 +886,7 @@ function renderQueue() {
   const more = Math.max(0, upEnd - player.index - 1 - queueLimit);
   const up = q.slice(player.index + 1, upEnd - more).map((id, k) => item(id, player.index + 1 + k)).join('');
   const radio = rf > player.index && !more ? q.slice(rf).map((id, k) => item(id, rf + k)).join('') : '';
-  const remaining = q.slice(player.index + 1).reduce((s, id) => s + (lib.tracks.get(id)?.duration || 0), 0);
+  const remaining = q.slice(player.index + 1).reduce((s, id) => s + (trackOf(id)?.duration || 0), 0);
   const top = $('.qp-body', p)?.scrollTop || 0;
   p.innerHTML = `<div class="qp-head"><h3>대기열</h3><button class="iconbtn sm" data-act="q-clear" title="대기열 비우기">${icon('trash')}</button><button class="iconbtn sm" data-act="queue" aria-label="닫기">${icon('close')}</button></div>
     <div class="qp-body scroll">
@@ -921,22 +944,24 @@ let npTab = 'info', npBuiltFor = null;
 function renderNP(force = false) {
   const np = $('#nowplaying');
   np.classList.toggle('open', npOpen);
-  if (!npOpen) { npBuiltFor = null; stopViz(); return; }
+  if (!npOpen) { npBuiltFor = null; stopViz(); placeVideo(); return; }
   const t = player.current;
+  if (t?.yt) npTab = 'info';
   if (!force && npBuiltFor === shownAs(t) && np.firstChild) { patchNP(); return; }
   npBuiltFor = shownAs(t);
-  const nxt = lib.tracks.get(player.queue[player.index + 1]);
+  const nxt = trackOf(player.queue[player.index + 1]);
   const sp = signalPath();
   const panel = t && npTab !== 'info';
   np.innerHTML = `<div class="np-bg"><canvas id="npBg"></canvas></div><canvas class="viz" id="viz"></canvas>
     <div class="np-top"><button class="iconbtn" data-act="close-np" aria-label="닫기">${icon('down')}</button><span style="flex:1"></span>
       <button class="iconbtn" data-act="queue" aria-label="대기열">${icon('queue')}</button>${t ? `<button class="iconbtn" data-act="track-menu" data-id="${esc(t.id)}" aria-label="더 보기">${icon('more')}</button>` : ''}</div>
-    <div class="np-body ${panel ? 'panel' : ''}"><div class="np-cover" id="npCover"></div>
+    <div class="np-body ${panel ? 'panel' : ''}"><div class="np-cover ${t?.yt ? 'video' : ''}" id="npCover"></div>
       <div class="np-info">${t ? `<h1 class="np-title">${esc(t.title)}</h1>
-        <div class="np-artist">${splitArtists(t.artist).map((n) => `<span class="link" data-act="nav-np" data-href="/artist/${enc(norm(n))}">${esc(n)}</span>`).join(', ')}</div>
+        ${t.yt ? `<div class="np-artist">${esc(t.artist)}</div>
+        <div class="np-format yt" data-act="track-menu" data-id="${esc(t.id)}" data-keep-pop>${icon('video')}YouTube</div>` : `<div class="np-artist">${splitArtists(t.artist).map((n) => `<span class="link" data-act="nav-np" data-href="/artist/${enc(norm(n))}">${esc(n)}</span>`).join(', ')}</div>
         <div class="np-album"><span class="link" data-act="nav-np" data-href="/album/${enc(t.albumKey)}">${esc(t.album)}</span>${t.year ? ` · ${t.year}` : ''}</div>
         <div class="np-tabs" role="tablist">${TABS.map((x) => `<button role="tab" class="${npTab === x.id ? 'on' : ''}" data-act="np-tab" data-tab="${x.id}">${x.label}</button>`).join('')}</div>
-        <div class="np-format" data-act="signal-path" data-keep-pop><i class="sp-dot" style="background:${sp ? QUALITY[sp.overall].color : ''}"></i>${esc(fmtTrackFormat(t))} · ${sp ? QUALITY[sp.overall].label : ''}</div>
+        <div class="np-format" data-act="signal-path" data-keep-pop><i class="sp-dot" style="background:${sp ? QUALITY[sp.overall].color : ''}"></i>${esc(fmtTrackFormat(t))} · ${sp ? QUALITY[sp.overall].label : ''}</div>`}
         <div class="np-next" id="npFetching" hidden>${FETCHING}</div>
         ${nxt ? `<div class="np-next">다음 곡 <b>${esc(nxt.title)}</b> · ${esc(nxt.artist)}</div>` : ''}
         ${panel ? '<div class="np-panel scroll" id="npPanel"></div>' : ''}` : '<h1 class="np-title">재생 중인 곡 없음</h1>'}</div></div>
@@ -947,16 +972,32 @@ function renderNP(force = false) {
         <button class="playbtn" data-act="toggle" id="npPlay" aria-label="재생">${icon('play')}</button>
         <button class="iconbtn" data-act="next" aria-label="다음">${icon('next')}</button>
         <button class="iconbtn" data-act="repeat" id="npRepeat" aria-label="반복">${icon('repeat')}</button>
-        ${t ? `<button class="iconbtn fav-btn" id="npFav" data-act="fav-track" data-id="${esc(t.id)}" aria-label="즐겨찾기">${icon('heart')}</button>` : ''}
+        ${t && !t.yt ? `<button class="iconbtn fav-btn" id="npFav" data-act="fav-track" data-id="${esc(t.id)}" aria-label="즐겨찾기">${icon('heart')}</button>` : ''}
       </div></div>`;
   bindSeek($('#npBar'));
-  if (t) artUrl(t.albumKey).then((u) => { if (u) { $('#npCover').innerHTML = `<img src="${u}" alt="">`; paintBackdrop($('#npBg'), u); } });
+  if (t) coverUrl(t.albumKey).then((u) => { if (u && player.current === t && npOpen) { $('#npCover').innerHTML = `<img src="${esc(u)}" alt="">`; if (!t.yt) paintBackdrop($('#npBg'), u); } });
   if (panel) renderPanel(npTab, $('#npPanel'), t, { live: true, time: () => player.time, seek });
   hydrate(np);
   patchNP();
   updateTime();
   mountViz($('#viz'));
+  placeVideo();
+  npSize.disconnect();
+  npSize.observe($('#npCover'));
 }
+// The video is one element for the whole session (moving it would reload it), laid over the cover on the
+// now playing screen and in the corner everywhere else.
+const videoShown = () => !!player.current?.yt && ytMedia.src === player.current.videoId;
+function placeVideo() {
+  const dock = $('#ytDock'), on = videoShown(), big = on && npOpen && !queueOpen;
+  document.body.classList.toggle('yt-on', on);
+  document.body.classList.toggle('yt-mini', on && !big);
+  if (!big) { dock.removeAttribute('style'); return; }
+  const c = $('#npCover').getBoundingClientRect(), screen = $('#nowplaying').getBoundingClientRect(); // it may still be sliding in
+  Object.assign(dock.style, { left: `${c.left - screen.left}px`, top: `${c.top - screen.top}px`, width: `${c.width}px`, height: `${c.height}px` });
+}
+const npSize = new ResizeObserver(placeVideo);
+addEventListener('resize', () => placeVideo());
 function patchNP() {
   const t = player.current;
   const set = (id, on, ic) => { const b = $('#' + id); if (!b) return; b.classList.toggle('on', on); if (ic) b.innerHTML = icon(ic); };
@@ -994,6 +1035,7 @@ function showSignalPath(anchor) {
     ${sp.stages.map((s) => `<div class="sp-stage"><i class="sp-dot" style="background:${QUALITY[s.q].color}"></i><div><b>${esc(s.title)}</b><span>${esc(s.detail)}</span></div></div>`).join('')}
     <div class="sp-legend">${Object.values(QUALITY).map((q) => `<span><i style="background:${q.color}"></i>${q.label}</span>`).join('')}</div>
     ${canSelectOutput ? `<div class="menu-sep" style="margin:12px 0 8px"></div><button class="menu-item" data-act="zone-menu" data-keep-pop>${icon('speaker')}<span>출력 장치 변경</span></button>` : ''}`
+    : player.current?.yt ? '<h4>YouTube</h4><p class="muted" style="margin:0;line-height:1.6">YouTube 플레이어가 직접 소리를 내기 때문에 이퀄라이저, 볼륨 레벨링, 출력 장치 선택은 적용되지 않습니다.</p>'
     : `<h4>시그널 패스</h4><p class="muted" style="margin:0">재생 중인 곡이 없습니다.</p>${canSelectOutput ? `<div class="menu-sep" style="margin:12px 0 8px"></div><button class="menu-item" data-act="zone-menu" data-keep-pop>${icon('speaker')}<span>출력 장치: ${esc(outputLabel())}</span></button>` : ''}`;
   showPop(html, anchor, 'sp-pop');
 }
@@ -1049,6 +1091,15 @@ function pickFiles(dir) {
   inp.click();
 }
 
+// ---------- YouTube ----------
+yt.on(() => {
+  if (parseHash().name === 'youtube') softRender();
+  if (player.queue.some((id) => trackOf(id)?.yt)) { updateNowbar(); renderQueue(); renderNP(); }
+});
+document.addEventListener('submit', (e) => { if (e.target.matches('[data-yt-form]')) { e.preventDefault(); submitYouTube(e.target, { go, toast, playTracks }); } });
+// these need the song's own sound, which YouTube's player doesn't hand over
+function needsFile() { if (player.current?.yt) toast('YouTube 곡에서는 가사·코드·피아노 연습을 쓸 수 없습니다'); return !!player.current && !player.current.yt; }
+
 // ---------- event delegation ----------
 const actions = {
   nav: (el) => { go(el.dataset.href); },
@@ -1069,6 +1120,7 @@ const actions = {
   'focus-fav': () => { state.albumFocus.fav = !state.albumFocus.fav; render(true); },
   'focus-q': (el) => { state.albumFocus.quality = state.albumFocus.quality === el.dataset.q ? '' : el.dataset.q; render(true); },
   'track-sort': (el) => { const k = el.dataset.k; state.trackSort = { key: k, dir: state.trackSort.key === k ? -state.trackSort.dir : k === 'added' ? -1 : 1 }; render(true); },
+  ...ytActions({ go, toast, confirmDialog, onSignOut: dropYouTubeSongs }),
   practice: (el) => { $('#modal').classList.remove('open'); $('#modal').innerHTML = ''; openPractice(el.dataset.id); },
   'open-np': () => { if (player.current) { npOpen = true; renderNP(true); } },
   'np-tab': (el) => { npTab = el.dataset.tab; renderNP(true); },
@@ -1099,7 +1151,7 @@ const actions = {
   'add-demo': () => runImport(() => addDemo()),
   rescan: (el) => { const r = lib.roots.find((x) => x.id === el.dataset.id); if (r) runImport((p) => scanRoot(r, p)); },
   'remove-root': async (el) => { if (await confirmDialog('라이브러리에서 제거', '이 위치의 곡을 라이브러리에서 제거합니다. 원본 파일은 지워지지 않고, 같은 곡을 다시 가져오면 즐겨찾기와 재생 기록이 돌아옵니다.', '제거')) await removeRoot(el.dataset.id); },
-  'clear-all': async () => { if (await confirmDialog('라이브러리 초기화', '모든 곡, 플레이리스트, 즐겨찾기, 연습 기록, 앱에 복사한 파일을 지웁니다. 원본 폴더의 파일은 그대로 남습니다.', '초기화')) { await clearAll(); clearLog(); go('/home'); } },
+  'clear-all': async () => { if (await confirmDialog('라이브러리 초기화', '모든 곡, 플레이리스트, 즐겨찾기, 연습 기록, 앱에 복사한 파일을 지웁니다. 원본 폴더의 파일은 그대로 남습니다.', '초기화')) { await clearAll(); await wipeYouTube(); clearLog(); go('/home'); } },
   backup: async () => {
     try { await downloadBackup(); render(true); } catch (e) { if (e.name !== 'AbortError') toast('백업 파일을 만들지 못했습니다'); }
   },
@@ -1214,10 +1266,10 @@ document.addEventListener('keydown', (e) => {
     case '/': e.preventDefault(); $('#search').focus(); break;
     case 'f': case 'F': actions[npOpen ? 'close-np' : 'open-np'](); break;
     case 'q': case 'Q': actions.queue(); break;
-    case 'l': case 'L': if (player.current) { npTab = npOpen && npTab === 'lyrics' ? 'info' : 'lyrics'; npOpen = true; renderNP(true); } break;
-    case 'c': case 'C': if (player.current) { npTab = npOpen && npTab === 'chords' ? 'info' : 'chords'; npOpen = true; renderNP(true); } break;
+    case 'l': case 'L': if (needsFile()) { npTab = npOpen && npTab === 'lyrics' ? 'info' : 'lyrics'; npOpen = true; renderNP(true); } break;
+    case 'c': case 'C': if (needsFile()) { npTab = npOpen && npTab === 'chords' ? 'info' : 'chords'; npOpen = true; renderNP(true); } break;
     case 'm': case 'M': toggleMute(); break;
-    case 'p': case 'P': if (player.current) openPractice(player.current.id); else go('/practice'); break;
+    case 'p': case 'P': if (needsFile()) openPractice(player.current.id); else if (!player.current) go('/practice'); break;
   }
 });
 
@@ -1232,6 +1284,7 @@ player.on((type) => {
   if (type === 'time') { updateTime(); return; }
   if (type === 'volume') { $('#vol').value = player.muted ? 0 : player.volume; $('#muteBtn').innerHTML = icon(player.muted || player.volume === 0 ? 'mute' : 'volume'); return; }
   updateNowbar();
+  placeVideo();
   if (type === 'track' || type === 'state') {
     // refresh playing marks in visible lists cheaply
     $$('.trow').forEach((r) => {
@@ -1294,6 +1347,7 @@ async function boot() {
     </nav>
     <div id="nowplaying"></div>
     <div id="practice"></div>
+    <div id="ytDock"><div id="ytPlayer"></div></div>
     <div id="modal"></div>
     <div id="toast"></div>
     <div id="importBar"></div>`);
@@ -1301,7 +1355,7 @@ async function boot() {
   $('#view').addEventListener('scroll', onScroll, { passive: true });
   $('#search').addEventListener('input', onSearchInput);
   bindSeek($('[data-seek]'));
-  await Promise.all([loadLibrary(), loadPracticeLog()]);
+  await Promise.all([loadLibrary(), loadPracticeLog(), loadYouTube()]);
   addEventListener('sonare:practice-closed', () => { if (parseHash().name === 'practice') render(true); });
   updateSidebar();
   initPlayer();
