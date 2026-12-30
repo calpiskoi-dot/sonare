@@ -21,7 +21,7 @@ function loadApi() {
 }
 
 class YouTubeMedia extends EventTarget {
-  #video = ''; #loaded = ''; #ready = false; #wanted = false; #held = false; #start = 0; #volume = 1; #p = null; #made = null; #timer = 0;
+  #video = ''; #loaded = ''; #ready = false; #wanted = false; #held = false; #start = 0; #asked = 0; #volume = 1; #p = null; #made = null; #timer = 0;
   message = ''; // why the last 'error' or 'blocked' event happened
 
   get src() { return this.#video; }
@@ -41,7 +41,7 @@ class YouTubeMedia extends EventTarget {
     await this.#make();
     if (id !== this.#video || !this.#wanted) return; // another video was picked, or paused, meanwhile
     if (this.#loaded === id) this.#p.playVideo();
-    else { this.#loaded = id; this.#p.loadVideoById({ videoId: id, startSeconds: this.#start }); }
+    else { this.#loaded = id; this.#asked = this.#start; this.#p.loadVideoById({ videoId: id, startSeconds: this.#start }); }
   }
   pause() {
     this.#held = this.#wanted && !this.#ready; // paused before the video began: it may still start by itself
@@ -56,7 +56,7 @@ class YouTubeMedia extends EventTarget {
     return this.#made ||= loadApi().then((YT) => new Promise((resolve) => {
       const p = new YT.Player('ytPlayer', {
         width: '100%', height: '100%',
-        playerVars: { playsinline: 1, rel: 0, origin: location.origin },
+        playerVars: { playsinline: 1, rel: 0, controls: 0, iv_load_policy: 3, origin: location.origin },
         events: {
           onReady: () => { this.#p = p; this.volume = this.#volume; resolve(); },
           onStateChange: (e) => this.#state(e.data),
@@ -75,7 +75,11 @@ class YouTubeMedia extends EventTarget {
   }
   #state(s) {
     if (!this.#loaded) return; // still about the video before this one
-    if ((s === 1 || s === 3) && !this.#ready) { this.#ready = true; this.#emit('loadedmetadata'); }
+    if ((s === 1 || s === 3) && !this.#ready) {
+      this.#ready = true;
+      if (this.#start !== this.#asked) this.#p.seekTo(this.#start, true); // the user moved while it was loading
+      this.#emit('loadedmetadata');
+    }
     if (!this.#ready) return;
     if (s === 1 && this.#held) { this.#held = false; this.#p.pauseVideo(); }
     else if (s === 1) {

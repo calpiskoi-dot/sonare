@@ -32,6 +32,35 @@ export function splitArtists(s) {
   return s.split(/\s*(?:,|;|\s&\s|\sfeat\.?\s|\sft\.?\s|\sfeaturing\s|\s\/\s)\s*/i).map((x) => x.trim()).filter(Boolean);
 }
 
+/** Who a song is listed under. A YouTube channel is one name; YouTube's own artist channels end in "- Topic". */
+export const artistNames = (t) => (t.yt ? [(t.artist || '').replace(/ - Topic$/, '')].filter(Boolean) : splitArtists(t.artist));
+
+// ---------- YouTube songs ----------
+// Saved songs from YouTube sit among the tracks but have no file and no album. Only the id and what the user added
+// are stored here; title, channel and picture come from youtube.js, which has to keep those fresh.
+const newSong = (id) => ({ id, yt: true, root: 'youtube', path: '', addedAt: Date.now(), plays: 0, lastPlayed: 0, fav: false, tags: [], albumTags: [], albumFav: false });
+const stored = (t) => (t.yt ? Object.fromEntries(Object.keys(newSong(t.id)).map((k) => [k, t[k]])) : t);
+let describe = (t) => t;
+export function setDescriber(fn) { describe = fn; }
+/** Adds YouTube songs to the library and returns their tracks. */
+export function addSongs(ids) {
+  for (const id of ids) if (!lib.tracks.has(id)) { const t = describe(newSong(id)); lib.tracks.set(id, t); saveTrack(t); }
+  derive(); emit('meta');
+  return ids.map((id) => lib.tracks.get(id));
+}
+export async function removeSongs(ids) {
+  for (const id of ids) lib.tracks.delete(id);
+  derive(); emit('meta');
+  await db.delMany('tracks', ids);
+}
+/** YouTube told us something new about these songs. */
+export function songsChanged(ids) {
+  const mine = ids.map((id) => lib.tracks.get(id)).filter(Boolean);
+  if (!mine.length) return;
+  mine.forEach(describe);
+  derive(); emit('meta');
+}
+
 // ---------- derive ----------
 function derive() {
   const albums = new Map(), artists = new Map(), genres = new Map(), composers = new Map(), tags = new Map();
@@ -41,27 +70,29 @@ function derive() {
     return artists.get(k);
   };
   for (const t of lib.tracks.values()) {
-    let a = albums.get(t.albumKey);
-    if (!a) {
-      a = { key: t.albumKey, title: t.album || '알 수 없는 앨범', albumArtist: t.albumArtist, tracks: [], year: t.year, genres: new Set(),
-        addedAt: t.addedAt, lastPlayed: 0, plays: 0, fav: false, tags: new Set(), artistSet: new Set(), lossless: true, maxRate: 0, maxBits: 0, codecs: new Set(), duration: 0 };
-      albums.set(t.albumKey, a);
+    if (!t.yt) {
+      let a = albums.get(t.albumKey);
+      if (!a) {
+        a = { key: t.albumKey, title: t.album || '알 수 없는 앨범', albumArtist: t.albumArtist, tracks: [], year: t.year, genres: new Set(),
+          addedAt: t.addedAt, lastPlayed: 0, plays: 0, fav: false, tags: new Set(), artistSet: new Set(), lossless: true, maxRate: 0, maxBits: 0, codecs: new Set(), duration: 0 };
+        albums.set(t.albumKey, a);
+      }
+      a.tracks.push(t);
+      if (t.year && (!a.year || t.year < a.year)) a.year = t.year;
+      t.genres?.forEach((g) => a.genres.add(g));
+      a.addedAt = Math.max(a.addedAt || 0, t.addedAt || 0);
+      a.lastPlayed = Math.max(a.lastPlayed, t.lastPlayed || 0);
+      a.plays += t.plays || 0;
+      a.artistSet.add(t.artist || '알 수 없는 아티스트');
+      a.lossless = a.lossless && !!t.lossless;
+      a.maxRate = Math.max(a.maxRate, t.sampleRate || 0);
+      a.maxBits = Math.max(a.maxBits, t.bitDepth || 0);
+      a.codecs.add(t.codec);
+      a.duration += t.duration || 0;
+      if (!a.albumArtist && t.albumArtist) a.albumArtist = t.albumArtist;
     }
-    a.tracks.push(t);
-    if (t.year && (!a.year || t.year < a.year)) a.year = t.year;
-    t.genres?.forEach((g) => a.genres.add(g));
-    a.addedAt = Math.max(a.addedAt || 0, t.addedAt || 0);
-    a.lastPlayed = Math.max(a.lastPlayed, t.lastPlayed || 0);
-    a.plays += t.plays || 0;
-    a.artistSet.add(t.artist || '알 수 없는 아티스트');
-    a.lossless = a.lossless && !!t.lossless;
-    a.maxRate = Math.max(a.maxRate, t.sampleRate || 0);
-    a.maxBits = Math.max(a.maxBits, t.bitDepth || 0);
-    a.codecs.add(t.codec);
-    a.duration += t.duration || 0;
-    if (!a.albumArtist && t.albumArtist) a.albumArtist = t.albumArtist;
 
-    for (const name of splitArtists(t.artist)) getArtist(name).tracks.push(t);
+    for (const name of artistNames(t)) getArtist(name).tracks.push(t);
     for (const g of t.genres || []) {
       if (!genres.has(norm(g))) genres.set(norm(g), { key: norm(g), name: g, albums: new Set(), tracks: [] });
       const ge = genres.get(norm(g)); ge.tracks.push(t);
@@ -106,7 +137,7 @@ export async function loadLibrary() {
   const [tracks, roots, playlists, artistFavs] = await Promise.all([
     db.getAll('tracks'), db.getAll('roots'), db.getAll('playlists'), db.get('kv', 'artistFavs'),
   ]);
-  lib.tracks = new Map(tracks.map((t) => [t.id, t]));
+  lib.tracks = new Map(tracks.map((t) => [t.id, t.yt ? describe(t) : t]));
   lib.roots = roots;
   lib.playlists = playlists.sort((a, b) => a.created - b.created);
   lib.artistFavs = new Set(artistFavs || []);
@@ -122,7 +153,7 @@ export function saveTrack(t) {
   saveTimer = setTimeout(async () => {
     const items = [...dirty].map((id) => lib.tracks.get(id)).filter(Boolean);
     dirty.clear();
-    await db.putMany('tracks', items);
+    await db.putMany('tracks', items.map(stored));
   }, 300);
 }
 export function updateTracks(tracks, fn) {
@@ -549,14 +580,19 @@ export function markPlayed(t) {
 // ---------- backup ----------
 export async function exportRecords() {
   const lost = (await loadLost()).filter((r) => !lib.tracks.has(r.id));
-  return { tracks: [...[...lib.tracks.values()].map(toRecord), ...lost], artistFavs: [...lib.artistFavs], playlists: lib.playlists };
+  return { tracks: [...[...lib.tracks.values()].map((t) => toRecord(stored(t))), ...lost], artistFavs: [...lib.artistFavs], playlists: lib.playlists };
 }
 /** Merges records into the library. Returns a function that maps a backed-up track id to the one used here. */
 export async function importRecords({ tracks, artistFavs, playlists }) {
   const ids = new Map();
-  const matcher = new RecordMatcher(tracks);
-  const changed = [];
+  const songs = tracks.filter((r) => r.id.startsWith('yt:'));
+  const matcher = new RecordMatcher(tracks.filter((r) => !songs.includes(r)));
+  const changed = songs.map((r) => {
+    if (!lib.tracks.has(r.id)) lib.tracks.set(r.id, describe(newSong(r.id)));
+    return applyRecord(lib.tracks.get(r.id), r);
+  });
   for (const t of lib.tracks.values()) {
+    if (t.yt) continue;
     const rec = matcher.left.get(t.id)?.title === t.title ? matcher.left.get(t.id) : matcher.take(t);
     if (!rec) continue;
     matcher.left.delete(rec.id);
@@ -571,13 +607,13 @@ export async function importRecords({ tracks, artistFavs, playlists }) {
     return { ...r, id };
   });
   await rememberLost(waiting);
-  await db.putMany('tracks', changed);
+  await db.putMany('tracks', changed.map(stored));
   const mapId = (id) => ids.get(id) || id;
   for (const p of playlists) {
     const mine = lib.playlists.find((x) => x.id === p.id);
-    const songs = p.tracks.map(mapId);
-    if (mine) mine.tracks.push(...songs.filter((id) => !mine.tracks.includes(id)));
-    else lib.playlists.push({ ...p, tracks: songs });
+    const ordered = p.tracks.map(mapId);
+    if (mine) mine.tracks.push(...ordered.filter((id) => !mine.tracks.includes(id)));
+    else lib.playlists.push({ ...p, tracks: ordered });
   }
   lib.playlists.sort((a, b) => a.created - b.created);
   await db.putMany('playlists', lib.playlists);

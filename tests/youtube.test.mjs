@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseVideoLink, parseDuration, toVideo, prune, apiError, isClientId, KEEP_MS } from '../js/youtube-core.js';
+import { parseVideoLink, parseDuration, toVideo, prune, apiError, isClientId, songFromTitle, KEEP_MS } from '../js/youtube-core.js';
 
 test('finds the video in the links people paste', () => {
   const id = 'dQw4w9WgXcQ';
@@ -33,4 +33,11 @@ test('explains API errors and checks client ids', () => {
   assert.match(apiError(500, null).message, /500/);
   assert.ok(isClientId('123-abc_d.apps.googleusercontent.com'));
   assert.ok(!isClientId('GOCSPX-secret'));
+});
+
+test('reads artist and song only from titles that say them clearly', () => {
+  assert.deepEqual(songFromTitle('이브 EVE - 시간에 기대어 M/V', 'x'), { artist: '이브 EVE', title: '시간에 기대어' });
+  assert.deepEqual(songFromTitle('이해원 (Haewon Lee) - 시간에 기대어 (Leaning On Time) | 최진 곡 [Live Clip]', 'x'), { artist: '이해원', title: '시간에 기대어' });
+  assert.deepEqual(songFromTitle('시간에 기대어', '이해원 Haewon Lee - Topic'), { artist: '이해원 Haewon Lee', title: '시간에 기대어' });
+  assert.deepEqual(songFromTitle('시간에 기대어 (가사 첨부)', 'HANKOOK NORE'), {});
 });

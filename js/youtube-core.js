@@ -60,3 +60,13 @@ export function apiError(status, body) {
   const reason = e.errors?.[0]?.reason || '';
   return { reason, message: API_ERRORS[reason] || `YouTube에서 불러오지 못했어요 (${status}${reason ? ` ${reason}` : ''})` };
 }
+
+/** Artist and song from a video title such as "이브 EVE - 시간에 기대어 M/V", or {} when the title doesn't say it clearly. */
+export function songFromTitle(title, channel) {
+  const plain = title.replace(/\[[^\]]*\]|\([^)]*\)|【[^】]*】/g, ' ').split(/\s[|｜]\s/)[0]
+    .replace(/\b(official\s*(music\s*)?(video|audio)|lyrics?\s*video|m\/v|mv|live clip|live)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+  const topic = / - Topic$/.exec(channel || '');
+  if (topic) return plain ? { artist: channel.slice(0, topic.index), title: plain } : {};
+  const m = /^(.+?)\s[-–—]\s(.+)$/.exec(plain);
+  return m ? { artist: m[1].trim(), title: m[2].trim() } : {};
+}

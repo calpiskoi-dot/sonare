@@ -24,7 +24,7 @@ async function renderLyrics(el, t, ctx) {
   if (ctx.stale()) return;
   if (ly.none) {
     el.innerHTML = `<div class="ins-empty"><b>${ly.failed ? '가사 서버에 연결하지 못했어요' : '가사를 찾지 못했어요'}</b>
-      <p>${ly.failed ? '인터넷이 연결되면 다시 찾아볼게요. ' : ''}파일에 들어 있는 가사, 같은 폴더의 <span class="kbd">곡이름.lrc</span> 파일${lyricsSettings.online ? ', 온라인 가사 데이터베이스(LRCLIB)' : ''} 순서로 찾아요.${lyricsSettings.online ? '' : ' 설정에서 온라인 가사 검색을 켜면 더 많이 찾을 수 있어요.'}</p>
+      <p>${ly.failed ? '인터넷이 연결되면 다시 찾아볼게요. ' : ''}${t.yt ? '동영상 제목에서 가수와 곡 이름을 알 수 있을 때 온라인 가사 데이터베이스(LRCLIB)에서 찾아요.' : `파일에 들어 있는 가사, 같은 폴더의 <span class="kbd">곡이름.lrc</span> 파일${lyricsSettings.online ? ', 온라인 가사 데이터베이스(LRCLIB)' : ''} 순서로 찾아요.`}${lyricsSettings.online ? '' : ' 설정에서 온라인 가사 검색을 켜면 더 많이 찾을 수 있어요.'}</p>
       <button class="btn ghost" data-ins="relyrics">${'다시 찾기'}</button></div>`;
     return;
   }

@@ -637,8 +637,8 @@ function logHtml(ago) {
     ${recent.map(({ s, t }) => `<div class="set-row"><div class="sr-text"><div class="sr-title">${esc(t.title)}</div><div class="sr-desc">${ago(s.at)} · ${minutes(s.sec)} · 한 번에 맞힌 코드 ${score(s)}%</div></div><button class="btn" data-act="practice" data-id="${esc(t.id)}">다시 연습</button></div>`).join('')}</div>`;
 }
 export function practicePage(ago) {
-  const recent = [...new Set(player.history.map((h) => h.id))].map((id) => lib.tracks.get(id)).filter(Boolean);
-  const rest = [...lib.tracks.values()].filter((t) => !recent.includes(t));
+  const recent = [...new Set(player.history.map((h) => h.id))].map((id) => lib.tracks.get(id)).filter((t) => t && !t.yt);
+  const rest = [...lib.tracks.values()].filter((t) => !t.yt && !recent.includes(t));
   const list = [...(player.current && !player.current.yt ? [player.current] : []), ...recent.filter((t) => t !== player.current), ...rest.filter((t) => t !== player.current)].slice(0, 12);
   const st = midiStatus();
   return { list, html: (rows) => `<div class="page"><div class="page-head"><h1 class="page-title">피아노 연습</h1></div>

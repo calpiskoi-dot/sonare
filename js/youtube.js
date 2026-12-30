@@ -2,7 +2,7 @@
 // Everything goes straight from this browser to Google. The OAuth client id is typed in by the user and stays on
 // this device: YouTube's rules don't allow API credentials in a public repository.
 import { db } from './db.js';
-import { lib, artUrl } from './library.js';
+import { lib, artUrl, setDescriber, songsChanged } from './library.js';
 import { isYouTubeId, YT_PREFIX, LIKED, toVideo, toPlaylist, prune, apiError, isClientId } from './youtube-core.js';
 
 const SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
@@ -25,25 +25,33 @@ export const yt = {
 
 // ---------- tracks ----------
 const views = new Map();
+function describeSong(t) {
+  const videoId = t.id.slice(YT_PREFIX.length), v = yt.videos[videoId];
+  return Object.assign(t, { videoId, title: v?.title || 'YouTube 동영상', artist: v?.artist || '', duration: v?.duration || 0, thumb: v?.thumb || '', embeddable: v?.embeddable !== false, album: 'YouTube', albumKey: t.id });
+}
+setDescriber(describeSong);
 /** The song for a queue id, from the library or from YouTube. */
 export function trackOf(id) {
-  if (!isYouTubeId(id)) return lib.tracks.get(id);
+  const mine = lib.tracks.get(id);
+  if (mine || !isYouTubeId(id)) return mine;
   const videoId = id.slice(YT_PREFIX.length);
   const v = yt.videos[videoId];
   const old = views.get(id);
   if (old && old.src === v) return old.track;
-  const track = { artist: '', duration: 0, embeddable: true, ...v, id, videoId, title: v?.title || 'YouTube 동영상', album: 'YouTube', albumKey: id, yt: true };
+  const track = describeSong({ id, yt: true });
   views.set(id, { src: v, track });
   return track;
 }
 /** Cover picture for an album key; YouTube songs use their own id as the key. */
 export async function coverUrl(key) { return isYouTubeId(key) ? trackOf(key).thumb || null : artUrl(key); }
 
-/** What the player itself reports about a video, for links played without signing in. */
+/** What the player itself reports about a video: names links played without signing in, and keeps the songs people play fresh. */
 export function learnVideo(videoId, { title, author, duration }) {
-  if (yt.videos[videoId]?.title || !title) return;
-  yt.videos[videoId] = { id: YT_PREFIX + videoId, videoId, title, artist: author || '', duration: duration || 0, thumb: `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`, embeddable: true, at: Date.now() };
-  save(); emit();
+  const old = yt.videos[videoId];
+  if (!title || (old?.title && Date.now() - old.at < 86400000)) return; // known; once a day is enough to keep it fresh
+  yt.videos[videoId] = { thumb: `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`, ...old, id: YT_PREFIX + videoId, videoId, title,
+    artist: author && !old?.artist?.startsWith(author) ? author : old?.artist || '', duration: duration || old?.duration || 0, embeddable: true, at: Date.now() };
+  save(); songsChanged([YT_PREFIX + videoId]); emit();
 }
 
 // ---------- saved copy ----------
@@ -53,6 +61,7 @@ function save() {
   saving = saving.then(() => db.put('kv', structuredClone(data), 'youtube')).catch((e) => console.warn(e));
   return saving;
 }
+/** Call before the library loads: saved YouTube songs take their titles from here. */
 export async function loadYouTube() {
   Object.assign(yt, prune(await db.get('kv', 'youtube'), Date.now()));
   await save();
@@ -87,6 +96,7 @@ async function requestToken(prompt) {
   if (!oauth.hasGrantedAllScopes(res, SCOPE)) throw new Error('YouTube 보기 권한을 허용해야 재생목록을 불러올 수 있어요');
   // a minute early, so a request never leaves with a token that is about to end
   localStorage.setItem('sonare.yt.token', JSON.stringify({ value: res.access_token, until: Date.now() + (res.expires_in - 60) * 1000 }));
+  setTimeout(() => refreshSaved().catch((e) => console.warn(e)));
   return res.access_token;
 }
 let renewing = null;
@@ -108,7 +118,10 @@ export async function signOut() {
   const token = readToken();
   localStorage.removeItem('sonare.yt.token');
   localStorage.removeItem('sonare.yt.on');
-  await wipe();
+  const keep = savedIds();
+  Object.assign(yt, { account: null, playlists: null, lists: {}, videos: Object.fromEntries(Object.entries(yt.videos).filter(([id]) => keep.has(YT_PREFIX + id))) });
+  searches.clear();
+  await save();
   emit();
   if (token) (await prepareSignIn()).revoke(token, () => {});
 }
@@ -147,13 +160,26 @@ export async function refreshAccount() {
 const VIDEO_PARTS = 'snippet,contentDetails,status';
 function keep(items) {
   const now = Date.now();
-  return items.map((v) => { yt.videos[v.id] = toVideo(v, now); return v.id; });
+  const ids = items.map((v) => { yt.videos[v.id] = toVideo(v, now); return v.id; });
+  songsChanged(ids.map((id) => YT_PREFIX + id));
+  return ids;
 }
 // Deleted and private videos are left out of the answer
 async function fetchVideos(ids) {
   if (!ids.length) return [];
   const found = new Set(keep((await api('videos', { part: VIDEO_PARTS, id: ids.join(','), maxResults: 50 })).items));
   return ids.filter((id) => found.has(id));
+}
+// Songs the user keeps somewhere in Sonare. player.js adds its queue and history.
+const keepers = [() => [...lib.tracks.keys()], () => lib.playlists.flatMap((p) => p.tracks)];
+export function keepSongs(fn) { keepers.push(fn); }
+const savedIds = () => new Set(keepers.flatMap((fn) => fn()).filter(isYouTubeId));
+/** Titles may only be kept for 30 days, so read them again well before that, whenever we are signed in anyway. */
+export async function refreshSaved() {
+  if (!yt.connected || !hasToken()) return;
+  const due = [...savedIds()].map((id) => id.slice(YT_PREFIX.length)).filter((id) => !(Date.now() - yt.videos[id]?.at < 7 * 86400000));
+  for (let i = 0; i < due.length; i += 50) await fetchVideos(due.slice(i, i + 50));
+  if (due.length) { await save(); emit(); }
 }
 /** Reads a whole playlist, showing it as the pages arrive. */
 export async function refreshList(id) {

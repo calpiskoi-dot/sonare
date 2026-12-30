@@ -1,8 +1,7 @@
 // Playback engine: queue, transport, near-gapless preloading, DSP (EQ + leveling),
 // radio continuation, signal path, output devices, Media Session.
 import { lib, getTrackFile, isCloudTrack, markPlayed, norm, splitArtists } from './library.js';
-import { trackOf, coverUrl } from './youtube.js';
-import { isYouTubeId } from './youtube-core.js';
+import { trackOf, coverUrl, keepSongs } from './youtube.js';
 import { ytMedia } from './youtube-player.js';
 
 export const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -66,6 +65,7 @@ function persist() {
     history: player.history.slice(0, 200),
   }));
 }
+keepSongs(() => [...player.queue, ...player.history.map((h) => h.id)]);
 setInterval(() => player.playing && persist(), 5000);
 addEventListener('pagehide', persist);
 
@@ -261,9 +261,9 @@ function bindEvents(e, slot) {
     emit('time');
     const t = player.current;
     if (!t) return;
-    if (!counted && !t.yt && e.currentTime > Math.min(30, (player.duration || 60) / 2)) {
+    if (!counted && e.currentTime > Math.min(30, (player.duration || 60) / 2)) {
       counted = true;
-      markPlayed(t);
+      if (lib.tracks.has(t.id)) markPlayed(t);
       player.history.unshift({ id: t.id, at: Date.now() });
       player.history = player.history.slice(0, 500);
     }
@@ -403,17 +403,6 @@ export function clearQueue() {
   player.radioFrom = -1;
   persist(); emit('queue');
 }
-/** Signing out of YouTube: its songs leave the queue, the others stay. */
-export function dropYouTubeSongs() {
-  const current = player.current;
-  if (current?.yt) { loadSeq++; media[cur].pause(); restorePos = 0; player.playing = player.loading = false; player.error = null; }
-  const stays = (id) => !isYouTubeId(id);
-  const before = player.queue.slice(0, player.index).filter(stays).length;
-  if (player.radioFrom > 0) player.radioFrom = player.queue.slice(0, player.radioFrom).filter(stays).length;
-  player.queue = player.queue.filter(stays);
-  player.index = Math.min(before, player.queue.length - 1);
-  persist(); emit(current?.yt ? 'track' : 'queue');
-}
 
 function shuffleArr(a) {
   a = [...a];
@@ -437,7 +426,7 @@ function radioPicks(n, seedIds) {
   const avgYear = yearN ? yearSum / yearN : null;
   const scored = [];
   for (const t of lib.tracks.values()) {
-    if (exclude.has(t.id)) continue;
+    if (exclude.has(t.id) || (t.yt && !t.embeddable)) continue;
     let sc = 0;
     for (const a of splitArtists(t.artist)) sc += (seedArtists.get(norm(a)) || 0) * 2.5;
     for (const g of t.genres || []) sc += (seedGenres.get(norm(g)) || 0) * 2;

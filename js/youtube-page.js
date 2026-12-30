@@ -1,50 +1,71 @@
-// YouTube screens: setup, sign in, playlists, search, one playlist.
-import { icon } from './icons.js';
-import { yt, trackOf, prepareSignIn, hasToken, setClientId, signIn, signOut, refreshAccount, refreshList, searchVideos, searchedVideos } from './youtube.js';
+// The YouTube parts of Sonare's own screens: search results, playlists, one playlist, the account in settings.
+import { icon, ytMark } from './icons.js';
+import { yt, trackOf, prepareSignIn, hasToken, setClientId, signIn, signOut, refreshAccount, refreshList, refreshSaved, searchVideos, searchedVideos } from './youtube.js';
 import { YT_PREFIX, LIKED, parseVideoLink } from './youtube-core.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const enc = encodeURIComponent;
-const fmtTime = (s) => { const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = String(Math.floor(s % 60)).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`; };
 const STALE = 3600000; // an hour: older lists are read again when opened, if that needs no sign-in window
 
 export const watchUrl = (t) => `https://www.youtube.com/watch?v=${enc(t.videoId)}`;
-const listUrl = (id) => `https://www.youtube.com/playlist?list=${enc(id)}`;
+export const listUrl = (id) => `https://www.youtube.com/playlist?list=${enc(id)}`;
 const out = (href, label) => `<a class="yt-link" href="${href}" target="_blank" rel="noopener">${label}</a>`;
+const tracksOf = (ids) => ids.filter((id) => yt.videos[id]).map((id) => trackOf(YT_PREFIX + id));
 
-let busy = '';  // what is being read right now
-let failed = ''; // the last error, shown on the page
+// ---------- work in progress ----------
+// what: 'account', 'sign in', 'list <id>' or 'search <words>'
+const busy = new Set();
+const failed = new Map();
+let redraw = () => {};
+async function run(what, fn) {
+  if (busy.has(what)) return;
+  busy.add(what); failed.delete(what); redraw();
+  try { await fn(); } catch (e) { console.warn(e); failed.set(what, e.message || String(e)); }
+  busy.delete(what); redraw();
+}
+const errorOf = (what) => (failed.has(what) ? `<p class="yt-error" role="alert">${esc(failed.get(what))}</p>` : '');
 
-// ---------- pieces ----------
-function searchForm(q = '') {
-  return `<form class="yt-search" data-yt-form="search"><label class="search">${icon('search')}<input name="q" type="search" value="${esc(q)}" placeholder="${yt.connected ? 'YouTube 검색 또는 링크 붙여넣기' : 'YouTube 링크 붙여넣기'}" aria-label="YouTube 검색 또는 링크" autocomplete="off" enterkeyhint="go"></label><button class="btn">${yt.connected ? '찾기' : '재생'}</button></form>`;
+// ---------- search ----------
+/** Under the library's own results. YouTube allows 100 searches a day, so it only asks on Enter or a click. */
+export function searchSection(q, rows, moreButton) {
+  const head = (more = '') => `<div class="section-title">YouTube${more}</div>`;
+  if (parseVideoLink(q)) return `${head()}<button class="btn primary" data-act="yt-play-link" data-q="${esc(q)}">${icon('play')}이 링크 재생</button>`;
+  if (!yt.connected) return `${head()}<p class="muted">계정을 연결하면 YouTube에서도 함께 찾습니다. <button class="linkbtn" data-act="yt-settings">YouTube 연결</button></p>`;
+  const ids = searchedVideos(q), what = `search ${q}`;
+  if (!ids) return `${head()}${errorOf(what)}${busy.has(what) ? '<p class="muted">찾는 중…</p>' : `<button class="btn" data-act="yt-find" data-q="${esc(q)}">${icon('search')}YouTube에서 찾기</button>`}`;
+  const tracks = tracksOf(ids);
+  if (!tracks.length) return `${head()}<p class="muted">YouTube에도 결과가 없습니다.</p>`;
+  return `${head(moreButton(tracks))}${rows(tracks)}`;
 }
-const notice = () => `${failed ? `<p class="yt-error" role="alert">${esc(failed)}</p>` : ''}`;
-const waiting = () => (busy ? '<p class="muted">불러오는 중…</p>' : '');
-function footer() {
-  return `<div class="yt-foot faint">YouTube 콘텐츠는 YouTube API 서비스로 제공됩니다. 쓰면 ${out('https://www.youtube.com/t/terms', 'YouTube 서비스 약관')}에 동의하는 것이며, Google은 ${out('https://policies.google.com/privacy', '개인정보처리방침')}에 따라 정보를 다룹니다.
-    Sonare는 채널 이름, 재생목록, 동영상 정보를 읽기만 하고 이 기기에만 최대 30일 동안 보관합니다. 로그아웃하면 모두 지워지고, ${out('https://myaccount.google.com/permissions', 'Google 계정 설정')}에서도 권한을 거둘 수 있습니다.</div>`;
-}
-function rows(ids, list, state, playingMark) {
-  const tracks = ids.map((id) => trackOf(YT_PREFIX + id));
-  const playable = tracks.filter((t) => t.embeddable);
-  state.lists[list] = playable.map((t) => t.id);
-  let n = 0;
-  return `<div class="tracks compact yt-rows">${tracks.map((t) => {
-    const i = t.embeddable ? n++ : -1;
-    const mark = playingMark(t.id);
-    return `<div class="trow ${mark ? 'playing' : ''} ${i < 0 ? 'off' : ''}" ${i < 0 ? '' : `data-act="row" data-list="${list}" data-i="${i}"`} data-id="${esc(t.id)}">
-      <div class="t-num">${i < 0 ? '' : `${mark || `<span class="n">${i + 1}</span>`}<button class="iconbtn sm play-i" data-act="play-row" data-list="${list}" data-i="${i}" data-id="${esc(t.id)}" aria-label="재생">${icon('play')}</button>`}</div>
-      <div class="t-main"><div class="cover yt-thumb" data-art="${esc(t.id)}"><div class="ph">♪</div></div><div class="t-text"><div class="t-title" title="${esc(t.title)}">${esc(t.title)}</div><div class="t-sub">${esc(t.artist)}</div></div></div>
-      <div class="t-fmt">${i < 0 ? '앱에서 재생 불가' : ''}</div><div class="t-dur">${t.duration ? fmtTime(t.duration) : '–'}</div>
-      <div class="t-act"><button class="iconbtn sm" data-act="track-menu" data-id="${esc(t.id)}" aria-label="더 보기">${icon('more')}</button></div></div>`;
-  }).join('')}</div>`;
-}
-const playRow = (list) => `<button class="btn primary" data-act="play-list" data-list="${list}">${icon('play')}재생</button><button class="btn" data-act="shuffle-list" data-list="${list}">${icon('shuffle')}셔플</button>`;
+export const hasResults = (q) => !!searchedVideos(q)?.length;
 
-// ---------- setup and sign in ----------
-function setupCard() {
-  return `<div class="set-group yt-card"><h2>YouTube 계정 연결</h2>
+// ---------- playlists ----------
+export function playlistCards() {
+  if (!yt.connected) return `<div class="section-title">YouTube</div><p class="muted">계정을 연결하면 YouTube 재생목록과 좋아요한 동영상이 여기에 함께 보입니다. <button class="linkbtn" data-act="yt-settings">YouTube 연결</button></p>`;
+  const card = (id, title, sub, cover) => `<div class="list-card" data-act="yt-list" data-id="${esc(id)}"><div class="mosaic single"><div class="cover">${cover}</div></div><div><div class="lc-title">${esc(title)}</div><div class="lc-sub">${ytMark}${sub}</div></div></div>`;
+  const liked = yt.lists[LIKED];
+  return `<div class="section-title">YouTube<button class="more" data-act="yt-refresh">새로 고침</button></div>${errorOf('account')}
+    <div class="list-rows">${card(LIKED, '좋아요한 동영상', liked ? `${liked.ids.length}${liked.more ? '+' : ''}곡` : '', `<div class="ph">${icon('heart')}</div>`)}
+    ${(yt.playlists?.items || []).map((p) => card(p.id, p.title, `${p.count}곡`, p.thumb ? `<img class="loaded" src="${esc(p.thumb)}" alt="" loading="lazy">` : '<div class="ph">♪</div>')).join('')}</div>
+    ${!yt.playlists && busy.has('account') ? '<p class="muted">재생목록을 불러오는 중…</p>' : ''}`;
+}
+export const playlistCount = () => (yt.connected ? (yt.playlists?.items.length || 0) + 1 : 0);
+/** Everything the playlist screen needs to draw a YouTube playlist like one of Sonare's own. */
+export function listInfo(id) {
+  const list = yt.lists[id], what = `list ${id}`;
+  return {
+    title: id === LIKED ? '좋아요한 동영상' : yt.playlists?.items.find((p) => p.id === id)?.title || '재생목록',
+    tracks: tracksOf(list?.ids || []),
+    note: `${errorOf(what)}${busy.has(what) && !list ? '<p class="muted">불러오는 중…</p>' : !list && !failed.has(what) ? '<button class="btn" data-act="yt-refresh" data-id="' + esc(id) + '">불러오기</button>' : list && !list.ids.length ? '<p class="muted">재생할 수 있는 동영상이 없습니다.</p>' : ''}`,
+    more: !!list?.more && !busy.has(what),
+  };
+}
+
+// ---------- settings ----------
+let editClient = false;
+const row = (title, desc, control = '') => `<div class="set-row"><div class="sr-text"><div class="sr-title">${title}</div><div class="sr-desc">${desc}</div></div>${control}</div>`;
+function setup() {
+  return `<div class="yt-setup"><div class="sr-title">YouTube 연결</div>
     <p>내 재생목록과 좋아요한 동영상을 Sonare에서 재생할 수 있습니다. Google에 이 앱을 한 번 등록해야 하고, 무료입니다.</p>
     <ol>
       <li>${out('https://console.cloud.google.com/projectcreate', 'Google Cloud')}에서 새 프로젝트를 만듭니다.</li>
@@ -53,96 +74,58 @@ function setupCard() {
       <li>${out('https://console.cloud.google.com/auth/clients', '클라이언트')} 메뉴에서 ‘웹 애플리케이션’ 클라이언트를 만들고, ‘승인된 자바스크립트 원본’에 아래 주소를 넣습니다.<div class="yt-origin"><code>${esc(location.origin)}</code><button class="btn ghost" data-act="yt-copy-origin">복사</button></div></li>
       <li>만들어진 클라이언트 ID를 여기에 붙여 넣습니다. 클라이언트 보안 비밀번호는 필요 없습니다.</li>
     </ol>
-    <form class="yt-search" data-yt-form="client"><input class="yt-input" name="id" type="text" value="${esc(yt.clientId)}" placeholder="000000-xxxx.apps.googleusercontent.com" aria-label="클라이언트 ID" autocomplete="off" spellcheck="false"><button class="btn primary">저장</button></form>
-    ${notice()}</div>`;
+    <form class="yt-client" data-yt-form="client"><input name="id" type="text" value="${esc(yt.clientId)}" placeholder="000000-xxxx.apps.googleusercontent.com" aria-label="클라이언트 ID" autocomplete="off" spellcheck="false"><button class="btn primary">저장</button></form>${errorOf('client')}</div>`;
 }
-function signInCard() {
-  return `<div class="set-group yt-card"><h2>Google 계정으로 로그인</h2>
-    <p>YouTube Premium을 쓰는 계정을 골라 주세요. Sonare는 재생목록을 읽기만 하고 바꾸지 않습니다.</p>
-    <div class="btn-row"><button class="btn primary" data-act="yt-sign-in" ${busy ? 'disabled' : ''}>${busy ? '로그인하는 중…' : 'Google 계정으로 로그인'}</button><button class="btn ghost" data-act="yt-edit-client">클라이언트 ID 바꾸기</button></div>
-    ${notice()}</div>`;
-}
-const premiumNote = () => `<p class="faint yt-premium">동영상은 이 브라우저의 youtube.com 로그인을 따릅니다. 광고가 나오면 ${out('https://www.youtube.com', 'youtube.com')}에도 Premium 계정으로 로그인하고, YouTube 쿠키를 막지 않았는지 확인해 주세요.</p>`;
-
-// ---------- pages ----------
-let editClient = false;
-export function youtubePage({ q }, state, playingMark) {
-  const head = `<div class="page-head"><h1 class="page-title">YouTube</h1>${yt.connected ? `<div class="page-sub">${esc(yt.account?.title || '')}</div><span style="flex:1"></span><button class="iconbtn" data-act="yt-refresh" title="새로 고침" aria-label="새로 고침">${icon('refresh')}</button><button class="btn ghost" data-act="yt-sign-out">로그아웃</button>` : ''}</div>`;
-  if (!yt.connected) return `<div class="page">${head}${yt.clientId && !editClient ? signInCard() : setupCard()}<div class="section-title">로그인 없이 재생</div>${searchForm()}${premiumNote()}${footer()}</div>`;
-  if (q) {
-    const ids = searchedVideos(q);
-    return `<div class="page">${head}${searchForm(q)}${notice()}${ids ? (ids.length ? rows(ids, 'ytSearch', state, playingMark) : '<p class="muted">검색 결과가 없습니다.</p>') : waiting() || `<button class="btn" data-act="yt-search-again" data-q="${esc(q)}">‘${esc(q)}’ 검색</button>`}${footer()}</div>`;
-  }
-  const lists = yt.playlists?.items || [];
-  const card = (id, title, sub, cover) => `<div class="card" data-act="nav" data-href="/youtube/${enc(id)}"><div class="cover yt-list">${cover}</div><div class="card-title" title="${esc(title)}">${esc(title)}</div><div class="card-sub">${sub}</div></div>`;
-  return `<div class="page">${head}${searchForm()}${notice()}
-    <div class="section-title">내 재생목록</div>
-    <div class="grid yt-grid">${card(LIKED, '좋아요한 동영상', yt.lists[LIKED] ? `동영상 ${yt.lists[LIKED].ids.length}${yt.lists[LIKED].more ? '+' : ''}개` : 'YouTube', `<div class="ph">${icon('heart')}</div>`)}
-      ${lists.map((p) => card(p.id, p.title, `동영상 ${p.count}개`, p.thumb ? `<img class="loaded" src="${esc(p.thumb)}" alt="" loading="lazy">` : '<div class="ph">♪</div>')).join('')}</div>
-    ${yt.playlists ? '' : waiting() || '<button class="btn" data-act="yt-refresh">재생목록 불러오기</button>'}
-    ${premiumNote()}${footer()}</div>`;
-}
-export function youtubeListPage(id, state, playingMark) {
-  const list = yt.lists[id], title = id === LIKED ? '좋아요한 동영상' : yt.playlists?.items.find((p) => p.id === id)?.title || '재생목록';
-  const ids = (list?.ids || []).filter((v) => yt.videos[v]);
-  return `<div class="page"><div class="page-head"><div><div class="hero-kicker">YouTube</div><h1 class="page-title">${esc(title)}</h1></div>${list ? `<div class="page-sub">${ids.length}${list.more ? '+' : ''}</div>` : ''}</div>
-    <div class="focusbar">${ids.length ? playRow('ytList') : ''}<button class="btn ghost" data-act="yt-refresh" data-id="${esc(id)}">${icon('refresh')}새로 고침</button>${out(listUrl(id), 'YouTube에서 보기')}</div>
-    ${notice()}${ids.length ? rows(ids, 'ytList', state, playingMark) : waiting() || (list ? '<p class="muted">재생할 수 있는 동영상이 없습니다.</p>' : '')}
-    ${list?.more && !busy ? `<p class="faint">처음 ${ids.length}개까지만 불러왔습니다.</p>` : ''}${footer()}</div>`;
+export function settingsSection() {
+  const waiting = busy.has('sign in');
+  const account = yt.connected ? row(esc(yt.account?.title || '연결됨'), '검색과 플레이리스트에서 YouTube 곡을 함께 보여 줍니다.', '<button class="btn ghost" data-act="yt-sign-out">로그아웃</button>')
+    : yt.clientId && !editClient ? `${row('Google 계정으로 로그인', `YouTube Premium을 쓰는 계정을 골라 주세요. 재생목록을 읽기만 하고 바꾸지 않습니다. <button class="linkbtn" data-act="yt-edit-client">클라이언트 ID 바꾸기</button>${errorOf('sign in')}`, `<button class="btn primary" data-act="yt-sign-in" ${waiting ? 'disabled' : ''}>${waiting ? '로그인하는 중…' : '로그인'}</button>`)}`
+      : setup();
+  return `<div class="section-title" id="ytSettings">YouTube</div><div class="set-group">${account}
+    ${row('소리와 광고', `YouTube 플레이어가 직접 재생하므로 이퀄라이저, 볼륨 레벨링, 출력 장치 선택은 적용되지 않습니다. Premium은 이 브라우저의 ${out('https://www.youtube.com', 'youtube.com')} 로그인을 따릅니다. 광고가 나오면 거기에도 Premium 계정으로 로그인해 주세요.`)}
+    ${row('정보 사용', `YouTube API 서비스를 사용합니다. 쓰면 ${out('https://www.youtube.com/t/terms', 'YouTube 서비스 약관')}에 동의하는 것이며, Google은 ${out('https://policies.google.com/privacy', '개인정보처리방침')}에 따라 정보를 다룹니다. Sonare는 채널 이름, 재생목록, 동영상 정보를 이 기기에만 최대 30일 동안 보관합니다. 로그아웃하면 저장한 곡의 제목을 뺀 나머지가 지워지고, ${out('https://myaccount.google.com/permissions', 'Google 계정 설정')}에서도 권한을 거둘 수 있습니다.`)}</div>`;
 }
 
 // ---------- behaviour ----------
-let redraw = () => {};
-async function run(what, fn) {
-  if (busy === what) return;
-  busy = what; failed = ''; redraw();
-  let error = '';
-  try { await fn(); } catch (e) { console.warn(e); error = e.message || String(e); }
-  if (busy !== what) return; // something newer took over
-  busy = ''; failed = error; redraw();
-}
-let page = null;
-/** Called after a YouTube page is drawn. Reads what is missing, but never opens a sign-in window by itself. */
-export function preloadYouTube({ path, arg }) {
-  if (page !== path) { page = path; if (failed) { failed = ''; queueMicrotask(() => redraw()); } }
-  if (yt.clientId) prepareSignIn().catch(() => {});
-  if (!yt.connected || !hasToken() || busy || failed) return;
+/** Called after a screen is drawn. Reads what is missing, but never opens a sign-in window by itself. */
+export function preload({ name, arg }) {
+  if (yt.clientId && ['search', 'playlists', 'ytlist', 'settings'].includes(name)) prepareSignIn().catch(() => {});
+  if (!yt.connected || !hasToken()) return;
   const old = (x) => !x || Date.now() - x.at > STALE;
-  if (arg) { if (old(yt.lists[arg])) run(`list ${arg}`, () => refreshList(arg)); }
-  else if (old(yt.playlists)) run('account', refreshAccount);
+  if (name === 'ytlist' && old(yt.lists[arg]) && !failed.has(`list ${arg}`)) run(`list ${arg}`, () => refreshList(arg));
+  if ((name === 'playlists' || name === 'ytlist') && old(yt.playlists) && !failed.has('account')) run('account', refreshAccount);
 }
-export function submitYouTube(form, { go, toast, playTracks }) {
-  const text = new FormData(form);
-  if (form.dataset.ytForm === 'client') {
-    try { setClientId(text.get('id').trim()); editClient = false; failed = ''; prepareSignIn().catch(() => {}); } catch (e) { failed = e.message; }
-    redraw();
-    return;
-  }
-  const q = text.get('q').trim();
-  if (!q) return;
+export function submitClient(form) {
+  failed.delete('client');
+  try { setClientId(new FormData(form).get('id').trim()); editClient = false; prepareSignIn().catch(() => {}); } catch (e) { failed.set('client', e.message); }
+  redraw();
+}
+/** Enter in the search box, or a "YouTube에서 찾기" button. */
+export function find(q, { go, playTracks }) {
   const video = parseVideoLink(q);
-  if (video) { playTracks([YT_PREFIX + video], 0, { shuffle: false }); form.reset(); return; }
-  if (!yt.connected) { toast('YouTube 동영상 링크를 붙여 넣어 주세요'); return; }
-  search(q, go);
+  if (video) { playTracks([YT_PREFIX + video], 0, { shuffle: false }); return true; }
+  if (yt.connected && !searchedVideos(q)) run(`search ${q}`, () => searchVideos(q)); // first, while the click still allows a sign-in window
+  go(`/search?q=${enc(q)}`);
+  return false;
 }
-function search(q, go) {
-  run(`search ${q}`, () => searchVideos(q)); // first, while the click still allows a sign-in window
-  go(`/youtube?q=${enc(q)}`);
-}
-export function ytActions({ go, toast, confirmDialog, onSignOut }) {
-  redraw = () => { if (location.hash.startsWith('#/youtube')) yt.changed(); };
+export function ytActions({ go, toast, playTracks, confirmDialog, onChange }) {
+  redraw = onChange;
   return {
+    'yt-find': (el) => find(el.dataset.q, { go, playTracks }),
+    'yt-play-link': (el) => find(el.dataset.q, { go, playTracks }),
+    'yt-settings': () => { go('/settings'); requestAnimationFrame(() => document.querySelector('#ytSettings')?.scrollIntoView({ block: 'start' })); },
     'yt-sign-in': () => run('sign in', signIn),
     'yt-sign-out': async () => {
-      if (!(await confirmDialog('YouTube 로그아웃', '이 기기에 저장한 재생목록 정보를 지우고 대기열에서 YouTube 곡을 뺍니다. YouTube에 있는 재생목록은 그대로입니다.', '로그아웃'))) return;
-      onSignOut();
-      busy = '';
+      if (!(await confirmDialog('YouTube 로그아웃', '이 기기에 저장한 재생목록 정보를 지웁니다. 라이브러리와 플레이리스트에 넣은 곡, YouTube에 있는 재생목록은 그대로입니다.', '로그아웃'))) return;
       await signOut();
-      go('/youtube');
+      redraw();
     },
     'yt-edit-client': () => { editClient = true; redraw(); },
     'yt-copy-origin': () => navigator.clipboard.writeText(location.origin).then(() => toast('주소를 복사했습니다'), () => toast('복사하지 못했습니다. 주소를 직접 선택해 주세요')),
+    // read a new playlist right away, while the click still allows a sign-in window
+    'yt-list': (el) => { const id = el.dataset.id; if (!yt.lists[id]) run(`list ${id}`, () => refreshList(id)); go(`/ytlist/${enc(id)}`); },
     'yt-refresh': (el) => { const id = el.dataset.id; run(id ? `list ${id}` : 'account', () => (id ? refreshList(id) : refreshAccount())); },
-    'yt-search-again': (el) => search(el.dataset.q, go),
   };
 }
+export const reloadList = (id) => run(`list ${id}`, () => refreshList(id));
+export const refreshSongs = () => refreshSaved().catch((e) => console.warn(e));
