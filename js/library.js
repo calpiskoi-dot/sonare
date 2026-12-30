@@ -249,7 +249,7 @@ async function ingest(entries, root, progress, { complete = false, cloud = false
       const t = {
         ...(old || {}),
         id: old?.id, root: rootId, path: e.path, size: file.size, mtime: file.lastModified,
-        ...tagFields(m), unread: cloud,
+        ...tagFields(m), unread: cloud, noLength: !cloud && !m.duration, // plays, but nothing says how long it is
         addedAt: old?.addedAt || now, plays: old?.plays || 0, lastPlayed: old?.lastPlayed || 0, fav: old?.fav || false,
         tags: old?.tags || [], albumTags: old?.albumTags || [], albumFav: old?.albumFav || false,
       };
@@ -294,29 +294,24 @@ async function drop(tracks) {
   derive(); emit('dropped', tracks);
 }
 
-/** Checks the songs without a length that are already in the library: fills in the length, or drops the song. */
-const swept = new Set();
+/** Takes out the songs that earlier versions left in the library at 0:00. */
 let scanning = 0;
 export async function sweepUnreadable() {
+  if (scanning) return 0;
   let count = 0;
   for (const root of [...lib.roots]) {
-    if (root.kind === 'demo' || swept.has(root.id) || scanning) continue;
-    const blank = [...lib.tracks.values()].filter((t) => t.root === root.id && !t.duration && !t.unread);
-    if (!blank.length) continue;
-    if (!(await ensurePermission(root, false))) continue; // tried again once music plays
-    if (root.kind === 'handle') { try { await root.handle.entries().next(); } catch { continue; } } // the disk is away
-    swept.add(root.id);
+    if (root.kind === 'demo') continue;
     const bad = [];
-    for (const t of blank) {
-      let file = null, len = null;
-      try {
-        file = await getTrackFile(t);
-        len = await playableLength(file);
-      } catch { if (root.cloud) continue; } // probably just offline
-      if (lib.tracks.get(t.id) !== t || t.duration) continue; // a scan or a removal got here first
-      if (len === null) { bad.push(t); (root.unreadable ||= {})[t.path] = file ? signature(file) : ''; } else if (len) { t.duration = len; saveTrack(t); }
+    for (const t of [...lib.tracks.values()]) {
+      if (t.root !== root.id || t.duration || t.unread || t.noLength) continue;
+      // A connected folder isn't opened here: that needs permission, and could wait on iCloud for every song.
+      // The next scan looks at the files again and brings back the ones that play.
+      const file = root.kind === 'copied' ? await db.get('blobs', t.id) : null;
+      const len = file ? await playableLength(file) : null;
+      if (lib.tracks.get(t.id) !== t) continue;
+      if (len === null) { bad.push(t); (root.unreadable ||= {})[t.path] = file ? signature(file) : ''; } else { t.duration = len; t.noLength = !len; saveTrack(t); }
     }
-    if (!bad.length) { derive(); emit('meta'); continue; }
+    if (!bad.length) continue;
     await db.put('roots', root);
     await drop(bad);
     count += bad.length;
@@ -337,7 +332,7 @@ export async function setRootCloud(root, cloud) {
   root.unreadable = {}; // some may only have failed to download
   await db.put('roots', root);
   if (cloud) { // songs an earlier scan failed to read get their tags when they are played
-    const blank = [...lib.tracks.values()].filter((t) => t.root === root.id && !t.duration);
+    const blank = [...lib.tracks.values()].filter((t) => t.root === root.id && !t.duration && !t.noLength);
     for (const t of blank) t.unread = true;
     await db.putMany('tracks', blank);
   }
@@ -483,7 +478,7 @@ async function fillTags(root, t, file, dir) {
     }
   }
   const was = { album: t.albumKey, artist: norm(t.artist) };
-  Object.assign(t, tagFields(m), { size: file.size, mtime: file.lastModified, unread: false });
+  Object.assign(t, tagFields(m), { size: file.size, mtime: file.lastModified, unread: false, noLength: !m.duration });
   t.albumKey = albumKeyFor(t);
   const changed = [t];
   // the rest of the album would otherwise stay behind as a second album until each song is played
