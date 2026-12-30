@@ -8,6 +8,7 @@ export function toRecord(t) {
     id: t.id, path: t.path, size: t.size, mtime: t.mtime, title: t.title, artist: t.artist, album: t.album,
     discNo: t.discNo || null, trackNo: t.trackNo || null, duration: t.duration || 0, addedAt: t.addedAt || 0,
     plays: t.plays || 0, lastPlayed: t.lastPlayed || 0, fav: !!t.fav, albumFav: !!t.albumFav, tags: t.tags || [], albumTags: t.albumTags || [],
+    ...(t.unread ? { unread: true } : {}),
   };
 }
 
@@ -25,15 +26,18 @@ export class RecordMatcher {
     for (const r of this.left.values()) { if (r.size) add(this.bySize, r.size, r); add(this.byTitle, titleKey(r), r); }
   }
   take(t) {
-    const usable = (r) => this.left.has(r.id) && sameLength(r, t);
+    // A song whose file was never opened (iCloud) has no length and only a guessed title: go by size and file name
+    const guessed = (r) => t.unread || r.unread;
+    const usable = (r) => this.left.has(r.id) && (guessed(r) || sameLength(r, t));
     const size = (this.bySize.get(t.size) || []).filter(usable);
-    const title = (this.byTitle.get(titleKey(t)) || []).filter((r) => usable(r) && sameNumber(r, t));
+    const title = (this.byTitle.get(titleKey(t)) || []).filter((r) => usable(r) && !guessed(r) && sameNumber(r, t));
     const only = (list) => (list.length === 1 ? list[0] : null);
     const named = (list) => list.filter((r) => baseName(r.path) === baseName(t.path));
     // identical copies of one file are interchangeable, so there the first one will do
     const hit = title.find((r) => r.size === t.size && r.path === t.path)
       || title.find((r) => r.size === t.size && baseName(r.path) === baseName(t.path))
       || only(title) || only(named(title))
+      || size.find((r) => guessed(r) && r.path === t.path)
       || only(named(size)) // untagged files: the album name comes from the folder, so it changed too
       || only(size.filter((r) => r.mtime === t.mtime));
     if (hit) this.left.delete(hit.id);

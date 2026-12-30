@@ -40,6 +40,7 @@ node --test tests/*.mjs
 ## 플랫폼별 메모
 
 - 폴더 연결(파일을 복사하지 않고 원래 위치에서 재생)은 Chrome·Edge(Windows, macOS)에서 지원됩니다. 다른 브라우저는 선택한 파일을 앱 저장공간(IndexedDB)에 복사합니다.
+- iCloud Drive 폴더(macOS 14 이상, Chrome·Edge)는 ‘iCloud 폴더 연결’로 추가합니다. 스캔할 때는 파일 내용을 읽지 않아 내려받지 않고, 재생할 때 그 곡을 받으며 다음 두 곡을 미리 받습니다. 곡 정보와 앨범아트는 처음 재생할 때 채워집니다. 내려받은 파일을 비우는 일은 macOS의 ‘Mac 저장 공간 최적화’가 맡습니다.
 - iPhone에서는 DSP 엔진(EQ)을 기본으로 꺼 둡니다. 켜면 화면이 잠겼을 때 재생이 멈출 수 있습니다.
 - 피아노 연습의 MIDI 연결은 Chrome·Edge(Windows, macOS)에서 동작합니다. Safari와 iPhone은 Web MIDI를 지원하지 않아 화면 건반만 쓸 수 있습니다.
 - Kontakt로 소리를 내려면 연습 화면의 ‘건반 소리’를 Kontakt로 바꾸고 Kontakt에서 같은 피아노를 MIDI 입력으로 고릅니다. 두 앱이 피아노를 함께 쓰지 못하면 가상 MIDI 포트(macOS IAC, Windows loopMIDI 등)를 ‘신호 전달’로 고릅니다.

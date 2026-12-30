@@ -1,6 +1,6 @@
 import { icon } from './icons.js';
 import {
-  lib, loadLibrary, artUrl, addDirectory, addFiles, addDemo, scanRoot, removeRoot, clearAll, canPickDirectory,
+  lib, loadLibrary, artUrl, addDirectory, setRootCloud, addFiles, addDemo, scanRoot, removeRoot, clearAll, canPickDirectory,
   updateTracks, toggleArtistFav, createPlaylist, savePlaylist, deletePlaylist, norm, splitArtists, ensurePermission,
 } from './library.js';
 import {
@@ -15,6 +15,7 @@ import { downloadBackup, restoreBackup } from './backup.js';
 import { mountViz, kickViz, stopViz, paintBackdrop } from './viz.js';
 
 // ---------- helpers ----------
+const canPickCloud = canPickDirectory && !isIOS && /Mac/.test(navigator.platform);
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -238,7 +239,7 @@ async function moveInPlaylist(p, from, to) {
 function showInfo(t) {
   const m = $('#modal');
   const rows = [['제목', t.title], ['아티스트', t.artist], ['앨범', t.album], ['앨범 아티스트', t.albumArtist], ['작곡가', t.composer], ['장르', (t.genres || []).join(', ')], ['연도', t.year],
-    ['트랙', [t.discNo && `디스크 ${t.discNo}`, t.trackNo && `${t.trackNo}번`].filter(Boolean).join(' · ')], ['형식', fmtTrackFormat(t)], ['채널', t.channels], ['길이', fmtTime(t.duration)],
+    ['트랙', [t.discNo && `디스크 ${t.discNo}`, t.trackNo && `${t.trackNo}번`].filter(Boolean).join(' · ')], ['형식', fmtTrackFormat(t)], ['채널', t.channels], ['길이', t.unread && !t.duration ? '재생하면 표시됩니다' : fmtTime(t.duration)],
     ['ReplayGain', t.rgTrack != null ? `${t.rgTrack} dB (트랙)${t.rgAlbum != null ? ` / ${t.rgAlbum} dB (앨범)` : ''}` : '없음'], ['재생 횟수', t.plays || 0], ['경로', t.path]];
   m.innerHTML = `<div class="dialog" style="width:min(560px,100%)"><h3>파일 정보</h3><div style="display:grid;grid-template-columns:110px 1fr;gap:8px 14px;font-size:13px">${rows.filter((r) => r[1] !== '' && r[1] != null).map((r) => `<div class="faint">${r[0]}</div><div style="overflow-wrap:anywhere">${esc(r[1])}</div>`).join('')}</div><div class="btn-row"><button class="btn" data-x>닫기</button></div></div>`;
   m.classList.add('open');
@@ -280,7 +281,7 @@ function trackRow(t, i, list, opts = {}) {
       ${opts.sub !== false ? `<div class="t-sub">${esc(t.artist)}${opts.cover && opts.compact ? ` · ${esc(t.album)}` : ''}</div>` : ''}</div></div>
     ${opts.album !== false ? `<div class="t-col t-album link" data-act="nav" data-href="/album/${enc(t.albumKey)}">${esc(t.album)}</div>` : ''}
     <div class="t-fmt">${esc(fmtTrackFormat(t))}</div>
-    <div class="t-dur">${fmtTime(t.duration)}</div>
+    <div class="t-dur">${t.unread && !t.duration ? `<span title="재생하면 iCloud에서 받아 곡 정보를 채웁니다">${icon('cloud')}</span>` : fmtTime(t.duration)}</div>
     <div class="t-act"><button class="iconbtn sm fav-btn ${t.fav ? 'on' : ''}" data-act="fav-track" data-id="${esc(t.id)}" aria-label="즐겨찾기">${icon(t.fav ? 'heartFill' : 'heart')}</button><button class="iconbtn sm" data-act="track-menu" data-id="${esc(t.id)}" ${opts.reorder ? `data-pos="${i}"` : ''} aria-label="더 보기">${icon('more')}</button></div>
   </div>`;
 }
@@ -329,12 +330,13 @@ function emptyLibrary() {
   return `<div class="page"><div class="empty"><div class="empty-art"></div><h2>음악을 가져오세요</h2>
     <p>컴퓨터의 음악 폴더를 연결하면 태그와 앨범아트를 읽어 라이브러리를 만듭니다. 파일은 기기 밖으로 전송되지 않습니다.</p>
     ${importButtons()}
-    <p class="faint" style="font-size:12.5px;margin-top:22px">${canPickDirectory ? '폴더 연결은 파일을 복사하지 않고 원래 위치에서 바로 재생합니다.' : '이 브라우저에서는 선택한 파일을 앱 저장공간에 복사해 둡니다. Windows·macOS의 Chrome 또는 Edge에서는 폴더를 복사 없이 연결할 수 있습니다.'}</p>
+    <p class="faint" style="font-size:12.5px;margin-top:22px">${canPickDirectory ? '폴더 연결은 파일을 복사하지 않고 원래 위치에서 바로 재생합니다.' + (canPickCloud ? '<br>iCloud 폴더는 곡을 재생할 때만 내려받습니다.' : '') : '이 브라우저에서는 선택한 파일을 앱 저장공간에 복사해 둡니다. Windows·macOS의 Chrome 또는 Edge에서는 폴더를 복사 없이 연결할 수 있습니다.'}</p>
   </div></div>`;
 }
 function importButtons() {
   return `<div class="btn-row" style="justify-content:inherit">
     ${canPickDirectory ? `<button class="btn primary" data-act="add-dir">${icon('folder')}음악 폴더 연결</button>` : ''}
+    ${canPickCloud ? `<button class="btn" data-act="add-dir-cloud">${icon('cloud')}iCloud 폴더 연결</button>` : ''}
     ${!canPickDirectory && !isIOS ? `<button class="btn primary" data-act="add-dir-upload">${icon('folder')}폴더 선택</button>` : ''}
     <button class="btn ${canPickDirectory || !isIOS ? '' : 'primary'}" data-act="add-files">${icon('file')}파일 선택</button>
     <button class="btn ghost" data-act="add-demo">${icon('sparkle')}데모 라이브러리</button>
@@ -587,7 +589,8 @@ views.search = (q) => {
 views.settings = () => {
   const d = player.dsp;
   const sw = (on, act, extra = '') => `<button class="switch ${on ? 'on' : ''}" data-act="${act}" ${extra} role="switch" aria-checked="${on}"></button>`;
-  const roots = lib.roots.map((r) => `<div class="root-row">${icon(r.kind === 'handle' ? 'folder' : r.kind === 'demo' ? 'sparkle' : 'file')}<div style="flex:1;min-width:0"><div>${esc(r.name)}</div><div class="faint" style="font-size:12px">${r.kind === 'handle' ? '폴더 연결 (원본 위치에서 재생)' : r.kind === 'demo' ? '생성된 데모 음악' : '앱 저장공간에 복사됨'} · ${[...lib.tracks.values()].filter((t) => t.root === r.id).length}곡</div></div>
+  const roots = lib.roots.map((r) => `<div class="root-row">${icon(r.cloud ? 'cloud' : r.kind === 'handle' ? 'folder' : r.kind === 'demo' ? 'sparkle' : 'file')}<div style="flex:1;min-width:0"><div>${esc(r.name)}</div><div class="faint" style="font-size:12px">${r.kind === 'handle' ? '폴더 연결 (원본 위치에서 재생)' : r.kind === 'demo' ? '생성된 데모 음악' : '앱 저장공간에 복사됨'} · ${[...lib.tracks.values()].filter((t) => t.root === r.id).length}곡</div>
+      ${r.kind === 'handle' && (canPickCloud || r.cloud) ? `<div class="root-cloud">${sw(!!r.cloud, 'root-cloud', `data-id="${r.id}" aria-label="iCloud 곡을 재생할 때만 내려받기"`)}<span>iCloud 곡을 재생할 때만 내려받기<br><small>${r.cloud ? '아직 재생하지 않은 곡은 파일 이름으로 보입니다. 끄고 다시 스캔하면 모든 곡을 내려받아 정보를 읽습니다.' : '끄면 스캔할 때 iCloud 곡이 모두 내려받아질 수 있습니다.'}</small></span></div>` : ''}</div>
     ${r.kind === 'handle' ? `<button class="iconbtn" data-act="rescan" data-id="${r.id}" title="다시 스캔">${icon('refresh')}</button>` : ''}<button class="iconbtn" data-act="remove-root" data-id="${r.id}" title="제거">${icon('trash')}</button></div>`).join('');
   return `<div class="page settings"><div class="page-head"><h1 class="page-title">설정</h1></div>
     <div class="section-title">라이브러리</div>
@@ -696,7 +699,21 @@ async function updateStorage() {
 // ---------- re-render on data change (preserving scroll) ----------
 let rerenderTimer = null;
 function softRender() { clearTimeout(rerenderTimer); rerenderTimer = setTimeout(() => { render(true); updateSidebar(); }, 50); }
-lib.on((type) => { if (type !== 'played') softRender(); else updateSidebar(); });
+lib.on((type, detail) => {
+  if (type === 'tags') followRename(detail);
+  if (type !== 'played') softRender(); else updateSidebar();
+  if (type === 'art') { lastShown = npBuiltFor = null; }
+  if (type === 'tags' || type === 'art') { updateNowbar(); renderQueue(); renderNP(); }
+});
+// Reading a song's tags can rename the album or artist whose page is open: stay on it under its new address
+function followRename({ was, now }) {
+  const { name, arg } = parseHash();
+  if (!(name in was) || arg !== was[name] || now[name] === arg || lib[name + 's'].has(arg)) return;
+  history.replaceState(history.state, '', `#/${name}/${enc(now[name])}`);
+  currentPath = parseHash().path;
+}
+// changes when a song's tags arrive after it was picked
+const shownAs = (t) => (t ? t.id + (t.unread ? '|unread' : '') : '');
 
 // ---------- sidebar ----------
 function sidebarHtml() {
@@ -747,7 +764,7 @@ function nowbarHtml() {
   </div>
   <div class="mini-progress"><div id="miniFill"></div></div>`;
 }
-let lastTrackId = null;
+let lastShown = null;
 async function updateNowbar() {
   const t = player.current;
   $('#playBtn').innerHTML = icon(player.playing ? 'pause' : 'play');
@@ -759,8 +776,8 @@ async function updateNowbar() {
   const sp = signalPath();
   $('#spDot').style.background = sp ? QUALITY[sp.overall].color : 'var(--text-3)';
   if (player.error) { $('#nbSub').innerHTML = `<span class="nb-error">${esc(player.error)}</span>`; }
-  if (t?.id !== lastTrackId) {
-    lastTrackId = t?.id;
+  if (shownAs(t) !== lastShown) {
+    lastShown = shownAs(t);
     $('#nbTitle').textContent = t ? t.title : '재생 중인 곡 없음';
     if (!player.error) $('#nbSub').textContent = t ? `${t.artist} — ${t.album}` : '';
     const c = $('#nbCover');
@@ -769,8 +786,10 @@ async function updateNowbar() {
     if (t) loadCover(c);
     document.title = t ? `${t.title} · ${t.artist}` : 'Sonare';
   } else if (!player.error && t) $('#nbSub').textContent = `${t.artist} — ${t.album}`;
+  if (player.fetching && !player.error) $('#nbSub').textContent = FETCHING;
   updateTime();
 }
+const FETCHING = '파일을 받아 오는 중…';
 // timeupdate only fires ~4×/s; while lyrics or chords are on screen, follow playback every frame
 let liveRaf = 0;
 function kickLive() {
@@ -896,8 +915,8 @@ function renderNP(force = false) {
   np.classList.toggle('open', npOpen);
   if (!npOpen) { npBuiltFor = null; stopViz(); return; }
   const t = player.current;
-  if (!force && npBuiltFor === (t?.id || '') && np.firstChild) { patchNP(); return; }
-  npBuiltFor = t?.id || '';
+  if (!force && npBuiltFor === shownAs(t) && np.firstChild) { patchNP(); return; }
+  npBuiltFor = shownAs(t);
   const nxt = lib.tracks.get(player.queue[player.index + 1]);
   const sp = signalPath();
   const panel = t && npTab !== 'info';
@@ -910,6 +929,7 @@ function renderNP(force = false) {
         <div class="np-album"><span class="link" data-act="nav-np" data-href="/album/${enc(t.albumKey)}">${esc(t.album)}</span>${t.year ? ` · ${t.year}` : ''}</div>
         <div class="np-tabs" role="tablist">${TABS.map((x) => `<button role="tab" class="${npTab === x.id ? 'on' : ''}" data-act="np-tab" data-tab="${x.id}">${x.label}</button>`).join('')}</div>
         <div class="np-format" data-act="signal-path" data-keep-pop><i class="sp-dot" style="background:${sp ? QUALITY[sp.overall].color : ''}"></i>${esc(fmtTrackFormat(t))} · ${sp ? QUALITY[sp.overall].label : ''}</div>
+        <div class="np-next" id="npFetching" hidden>${FETCHING}</div>
         ${nxt ? `<div class="np-next">다음 곡 <b>${esc(nxt.title)}</b> · ${esc(nxt.artist)}</div>` : ''}
         ${panel ? '<div class="np-panel scroll" id="npPanel"></div>' : ''}` : '<h1 class="np-title">재생 중인 곡 없음</h1>'}</div></div>
     <div class="np-bottom"><div class="progress"><span id="npCur">0:00</span><div class="bar" id="npBar"><div class="track"><div class="fill" id="npFill"></div></div><div class="knob" id="npKnob"></div></div><span id="npDur">0:00</span></div>
@@ -935,6 +955,7 @@ function patchNP() {
   set('npShuffle', player.shuffle);
   set('npRepeat', player.repeat !== 'off', player.repeat === 'one' ? 'repeatOne' : 'repeat');
   set('npFav', !!t?.fav, t?.fav ? 'heartFill' : 'heart');
+  const wait = $('#npFetching'); if (wait) wait.hidden = !player.fetching;
   const pb = $('#npPlay'); if (pb) pb.innerHTML = icon(player.playing ? 'pause' : 'play');
   kickViz();
 }
@@ -1061,6 +1082,8 @@ const actions = {
     // Some embedded/sandboxed contexts expose the API but refuse it: fall back to a folder upload.
     try { await runImport((p) => addDirectory(p), true); } catch { pickFiles(true); }
   },
+  'add-dir-cloud': () => runImport((p) => addDirectory(p, { cloud: true })),
+  'root-cloud': (el) => { const r = lib.roots.find((x) => x.id === el.dataset.id); if (r) setRootCloud(r, !r.cloud); },
   'add-dir-upload': () => pickFiles(true),
   'add-files': () => pickFiles(false),
   'add-demo': () => runImport(() => addDemo()),
