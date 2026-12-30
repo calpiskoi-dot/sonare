@@ -34,3 +34,9 @@ test('recognises an iCloud song that was never opened by its size and file name'
   assert.equal(new RecordMatcher([toRecord(closed({ path: 'x/01.flac' }))]).take(track({ path: 'x/01.flac', mtime: 9 })).id, 'x/01.flac', 'read later');
   assert.equal(new RecordMatcher([track({ path: 'x/01.flac' })]).take(closed({ path: 'y/01.flac', size: 140 })), null, 'same guessed title is not enough');
 });
+
+test('a song dropped as unreadable gets its records back once it can be read', () => {
+  const bad = toRecord(track({ path: 'x/01.flac', duration: 0, title: '01', fav: true }));
+  assert.equal(new RecordMatcher([bad]).take(track({ path: 'x/01.flac', mtime: 9 }))?.id, 'x/01.flac');
+  assert.equal(new RecordMatcher([bad]).take(track({ path: 'x/02.flac' , mtime: 9 })), null);
+});
