@@ -639,7 +639,7 @@ function logHtml(ago) {
 export function practicePage(ago) {
   const recent = [...new Set(player.history.map((h) => h.id))].map((id) => lib.tracks.get(id)).filter(Boolean);
   const rest = [...lib.tracks.values()].filter((t) => !recent.includes(t));
-  const list = [...(player.current ? [player.current] : []), ...recent.filter((t) => t !== player.current), ...rest.filter((t) => t !== player.current)].slice(0, 12);
+  const list = [...(player.current && !player.current.yt ? [player.current] : []), ...recent.filter((t) => t !== player.current), ...rest.filter((t) => t !== player.current)].slice(0, 12);
   const st = midiStatus();
   return { list, html: (rows) => `<div class="page"><div class="page-head"><h1 class="page-title">피아노 연습</h1></div>
     <p class="muted pr-intro">노래가 코드마다 멈춰 기다려요. 피아노로 맞는 코드를 누르면 이어서 진행돼요.</p>
