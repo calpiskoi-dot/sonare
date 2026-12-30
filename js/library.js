@@ -17,7 +17,7 @@ export const lib = {
   version: 0,
   on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
 };
-function emit(type = 'change') { lib.version++; for (const fn of listeners) fn(type); }
+function emit(type = 'change', detail) { lib.version++; for (const fn of listeners) fn(type, detail); }
 
 export const norm = (s) => (s || '').toString().trim().toLowerCase().normalize('NFC');
 const dirOf = (p) => p.split('/').slice(0, -1).join('/');
@@ -172,7 +172,21 @@ async function rememberLost(records) {
   await db.put('kv', [...all.values()], 'lost');
 }
 
-async function ingest(entries, rootId, progress, { complete = false } = {}) {
+// What the file itself says about a song, as stored on the track
+const TAG_FIELDS = ['title', 'artist', 'albumArtist', 'album', 'trackNo', 'discNo', 'year', 'genres', 'composer', 'duration', 'codec',
+  'sampleRate', 'bitDepth', 'channels', 'bitrate', 'lossless', 'rgTrack', 'rgAlbum'];
+const tagFields = (m) => ({
+  title: m.title, artist: m.artist || '알 수 없는 아티스트', albumArtist: m.albumArtist || '', album: m.album || '알 수 없는 앨범',
+  trackNo: m.trackNo || null, discNo: m.discNo || null, year: m.year || null, genres: m.genres || [], composer: m.composer || '',
+  duration: m.duration || 0, codec: m.codec, sampleRate: m.sampleRate || null, bitDepth: m.bitDepth || null,
+  channels: m.channels || null, bitrate: m.bitrate || null, lossless: !!m.lossless, rgTrack: m.rgTrack ?? null, rgAlbum: m.rgAlbum ?? null,
+});
+// Tags guessed from the path alone, for files that must not be opened
+const guessTags = async (path) => ({ ...(await readTags(new Blob([]), path)), lossless: /\.(flac|wav|aiff?|alac)$/i.test(path) });
+
+// cloud: macOS downloads an iCloud file as soon as its contents are read, and a page can't tell which files are
+// only in iCloud. So a scan looks at names, sizes and dates only; tags are read when the song is first played.
+async function ingest(entries, rootId, progress, { complete = false, cloud = false } = {}) {
   // complete: entries is everything under this root, so files missing from it have moved or gone
   // entries: [{path, getFile: async () => File, copyBlob: bool}]
   const existing = new Map([...lib.tracks.values()].filter((t) => t.root === rootId).map((t) => [t.path, t]));
@@ -200,15 +214,18 @@ async function ingest(entries, rootId, progress, { complete = false } = {}) {
       const file = await e.getFile();
       const old = existing.get(e.path);
       // no duration: the file could not be read last time (e.g. not downloaded from iCloud yet), so try again
-      if (old?.duration && old.size === file.size && old.mtime === file.lastModified) continue;
-      const m = await readTags(file, e.path);
+      const same = old && old.size === file.size && old.mtime === file.lastModified;
+      if (same && old.duration && (cloud || !old.unread)) continue;
+      if (cloud && old) { // new contents, or never read: keep what is known until it is played
+        Object.assign(old, { size: file.size, mtime: file.lastModified, unread: true });
+        batch.push(old);
+        continue;
+      }
+      const m = cloud ? await guessTags(e.path) : await readTags(file, e.path);
       const t = {
         ...(old || {}),
         id: old?.id, root: rootId, path: e.path, size: file.size, mtime: file.lastModified,
-        title: m.title, artist: m.artist || '알 수 없는 아티스트', albumArtist: m.albumArtist || '', album: m.album || '알 수 없는 앨범',
-        trackNo: m.trackNo || null, discNo: m.discNo || null, year: m.year || null, genres: m.genres || [], composer: m.composer || '',
-        duration: m.duration || 0, codec: m.codec, sampleRate: m.sampleRate || null, bitDepth: m.bitDepth || null,
-        channels: m.channels || null, bitrate: m.bitrate || null, lossless: !!m.lossless, rgTrack: m.rgTrack ?? null, rgAlbum: m.rgAlbum ?? null,
+        ...tagFields(m), unread: cloud,
         addedAt: old?.addedAt || now, plays: old?.plays || 0, lastPlayed: old?.lastPlayed || 0, fav: old?.fav || false,
         tags: old?.tags || [], albumTags: old?.albumTags || [], albumFav: old?.albumFav || false,
       };
@@ -216,6 +233,7 @@ async function ingest(entries, rootId, progress, { complete = false } = {}) {
         const before = moved.take(t);
         const rec = before || lost.take(t);
         if (rec) applyRecord(t, rec);
+        if (cloud && before && !before.unread) { for (const k of TAG_FIELDS) t[k] = before[k]; t.unread = false; } // moved, already read
         // keeping the id keeps playlists, history, lyrics and chord edits attached
         const free = (id) => !lib.tracks.has(id);
         if (rec && (before || free(rec.id))) { t.id = rec.id; (before ? revived : foundAgain).add(rec.id); }
@@ -223,7 +241,7 @@ async function ingest(entries, rootId, progress, { complete = false } = {}) {
       }
       const id = t.id;
       t.albumKey = albumKeyFor(t);
-      if (!artDone.has(t.albumKey)) {
+      if (!cloud && !artDone.has(t.albumKey)) {
         let blob = null;
         if (m.picture?.data?.length) blob = new Blob([m.picture.data], { type: m.picture.mime });
         else if (covers.has(dirOf(e.path))) blob = await covers.get(dirOf(e.path))();
@@ -241,13 +259,23 @@ async function ingest(entries, rootId, progress, { complete = false } = {}) {
   return { gone };
 }
 
-export async function addDirectory(progress) {
+export async function addDirectory(progress, { cloud = false } = {}) {
   const handle = await window.showDirectoryPicker({ id: 'music', mode: 'read' });
   const id = 'r' + Date.now().toString(36);
-  const root = { id, name: handle.name, handle, kind: 'handle', added: Date.now() };
+  const root = { id, name: handle.name, handle, kind: 'handle', added: Date.now(), cloud };
   await db.put('roots', root);
   lib.roots.push(root);
   await scanRoot(root, progress);
+}
+export async function setRootCloud(root, cloud) {
+  root.cloud = cloud;
+  await db.put('roots', root);
+  if (cloud) { // songs an earlier scan failed to read get their tags when they are played
+    const blank = [...lib.tracks.values()].filter((t) => t.root === root.id && !t.duration);
+    for (const t of blank) t.unread = true;
+    await db.putMany('tracks', blank);
+  }
+  emit('meta');
 }
 
 export async function ensurePermission(root, ask = true) {
@@ -263,7 +291,7 @@ export async function scanRoot(root, progress) {
   progress?.(0, 0, '파일 목록을 읽는 중…');
   const entries = [];
   for await (const e of walk(root.handle)) entries.push({ path: e.path, getFile: () => e.handle.getFile() });
-  const { gone } = await ingest(entries, root.id, progress, { complete: true });
+  const { gone } = await ingest(entries, root.id, progress, { complete: true, cloud: !!root.cloud });
   if (gone.length) await forget(gone);
   derive(); emit('import');
 }
@@ -341,11 +369,59 @@ export async function getTrackFile(t) {
     return b;
   }
   if (!(await ensurePermission(root))) throw new Error('폴더 접근 권한이 필요합니다');
-  let h = root.handle;
-  const parts = t.path.split('/');
-  for (const p of parts.slice(0, -1)) h = await h.getDirectoryHandle(p);
-  return (await h.getFileHandle(parts.at(-1))).getFile();
+  if (root.cloud) {
+    if (!fetching.has(t.id)) fetching.set(t.id, fetchCloudFile(root, t).finally(() => fetching.delete(t.id)));
+    return fetching.get(t.id);
+  }
+  const [dir, name] = await locate(root, t);
+  return (await dir.getFileHandle(name)).getFile();
 }
+async function locate(root, t) {
+  let dir = root.handle;
+  const parts = t.path.split('/');
+  for (const p of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(p);
+  return [dir, parts.at(-1)];
+}
+
+// ---------- iCloud ----------
+const fetching = new Map(); // track id -> the download that playback, lyrics and analysis share
+export const isCloudTrack = (t) => !!lib.roots.find((r) => r.id === t?.root)?.cloud;
+
+async function fetchCloudFile(root, t) {
+  const [dir, name] = await locate(root, t);
+  const h = await dir.getFileHandle(name);
+  // reading one byte makes macOS bring the file down; the read finishes once it is there
+  const pull = async () => { await (await h.getFile()).slice(0, 1).arrayBuffer(); };
+  try { await pull().catch(pull); } catch { throw new Error('iCloud에서 곡을 받지 못했습니다. 인터넷 연결을 확인하고 다시 재생해 주세요'); }
+  const file = await h.getFile(); // a File from before the download can go stale
+  if (t.unread) await fillTags(t, file, dir).catch((e) => console.warn('tags not filled', t.path, e));
+  return file;
+}
+async function fillTags(t, file, dir) {
+  const m = await readTags(file, t.path);
+  const was = { album: t.albumKey, artist: norm(t.artist) };
+  Object.assign(t, tagFields(m), { size: file.size, mtime: file.lastModified, unread: false });
+  t.albumKey = albumKeyFor(t);
+  const changed = [t];
+  // the rest of the album would otherwise stay behind as a second album until each song is played
+  for (const s of lib.tracks.values()) {
+    if (!s.unread || s.root !== t.root || dirOf(s.path) !== dirOf(t.path) || norm(s.album) !== norm(t.album)) continue;
+    Object.assign(s, { album: t.album, albumArtist: t.albumArtist, year: t.year });
+    s.albumKey = albumKeyFor(s);
+    changed.push(s);
+  }
+  if (lib.tracks.get(t.id) !== t) return; // removed from the library meanwhile
+  await db.putMany('tracks', changed);
+  derive(); emit('tags', { was, now: { album: t.albumKey, artist: norm(splitArtists(t.artist)[0]) } });
+  fillArt(t.albumKey, m.picture, dir).catch(() => {}); // a cover file may be in iCloud too; the song doesn't wait for it
+}
+async function fillArt(albumKey, picture, dir) {
+  if (await db.get('art', albumKey)) return;
+  let blob = picture?.data?.length ? new Blob([picture.data], { type: picture.mime }) : null;
+  if (!blob) for await (const [n, h] of dir.entries()) if (h.kind === 'file' && COVER_NAMES.test(n)) { blob = await copyOf(await h.getFile()); break; }
+  if (blob) { await saveArt(albumKey, blob); emit('art'); }
+}
+const copyOf = async (f) => new Blob([await f.arrayBuffer()], { type: f.type });
 
 // Text file next to the track with the same base name (e.g. song.lrc)
 export async function getSiblingText(t, exts) {

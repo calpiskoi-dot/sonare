@@ -27,3 +27,10 @@ test('merging a record never loses anything', () => {
   const t = applyRecord(track({ path: 'a', plays: 3, fav: false, tags: ['x'], addedAt: 50 }), toRecord(track({ path: 'b', plays: 1, fav: true, tags: ['y'], addedAt: 20 })));
   assert.deepEqual([t.plays, t.fav, t.tags, t.addedAt], [3, true, ['x', 'y'], 20]);
 });
+
+test('recognises an iCloud song that was never opened by its size and file name', () => {
+  const closed = (o) => track({ duration: 0, title: '01', artist: '?', album: 'dir', unread: true, ...o });
+  assert.equal(new RecordMatcher([track({ path: 'x/01.flac' })]).take(closed({ path: 'y/01.flac', mtime: 9 })).id, 'x/01.flac', 'moved');
+  assert.equal(new RecordMatcher([toRecord(closed({ path: 'x/01.flac' }))]).take(track({ path: 'x/01.flac', mtime: 9 })).id, 'x/01.flac', 'read later');
+  assert.equal(new RecordMatcher([track({ path: 'x/01.flac' })]).take(closed({ path: 'y/01.flac', size: 140 })), null, 'same guessed title is not enough');
+});

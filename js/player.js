@@ -1,6 +1,6 @@
 // Playback engine: queue, transport, near-gapless preloading, DSP (EQ + leveling),
 // radio continuation, signal path, output devices, Media Session.
-import { lib, getTrackFile, markPlayed, artUrl, norm, splitArtists } from './library.js';
+import { lib, getTrackFile, isCloudTrack, markPlayed, artUrl, norm, splitArtists } from './library.js';
 
 export const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
@@ -27,6 +27,7 @@ export const player = {
   index: saved.index ?? -1,
   playing: false,
   loading: false,
+  fetching: false, // waiting noticeably long for the file, e.g. while iCloud downloads it
   shuffle: !!saved.shuffle,
   repeat: saved.repeat || 'off', // off | all | one
   radio: saved.radio ?? true,
@@ -38,8 +39,8 @@ export const player = {
   error: null,
   on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   get current() { return lib.tracks.get(this.queue[this.index]) || null; },
-  get time() { return els[cur].src && els[cur].readyState ? els[cur].currentTime || 0 : restorePos; },
-  get duration() { const d = els[cur].duration; return isFinite(d) && d > 0 ? d : this.current?.duration || 0; },
+  get time() { return holdsCurrent() && els[cur].readyState ? els[cur].currentTime || 0 : restorePos; },
+  get duration() { const d = holdsCurrent() ? els[cur].duration : NaN; return isFinite(d) && d > 0 ? d : this.current?.duration || 0; },
 };
 
 // ---------- elements ----------
@@ -48,6 +49,8 @@ for (const e of els) { e.preload = 'auto'; e.crossOrigin = 'anonymous'; e.setAtt
 let cur = 0;
 const urls = [null, null];
 let preparedId = [null, null];
+// while a file is on its way the element still holds the previous song
+const holdsCurrent = () => !!els[cur].src && preparedId[cur] === player.queue[player.index];
 let counted = false;
 let restorePos = saved.position || 0;
 
@@ -156,6 +159,7 @@ let loadSeq = 0;
 async function loadIndex(i, autoplay = true, startAt = 0) {
   if (i < 0 || i >= player.queue.length) return;
   const seq = ++loadSeq;
+  player.fetching = false;
   restorePos = startAt;
   player.index = i;
   player.error = null;
@@ -173,13 +177,15 @@ async function loadIndex(i, autoplay = true, startAt = 0) {
       cur = other;
     } else {
       els[cur].pause();
-      await prepare(cur, t);
+      const slow = setTimeout(() => { if (seq === loadSeq) { player.fetching = true; emit('state'); } }, 400);
+      try { await prepare(cur, t); } finally { clearTimeout(slow); if (seq === loadSeq) player.fetching = false; }
       if (seq !== loadSeq) return; // another track was picked meanwhile
     }
-    if (!startAt && els[cur].readyState > 0) els[cur].currentTime = 0;
-    if (startAt) {
+    const from = restorePos; // may have been moved while the file was on its way
+    if (!from && els[cur].readyState > 0) els[cur].currentTime = 0;
+    if (from) {
       const e = els[cur];
-      const seek = () => { e.currentTime = startAt; };
+      const seek = () => { e.currentTime = from; };
       if (e.readyState >= 1) seek(); else e.addEventListener('loadedmetadata', seek, { once: true });
     }
     applyDsp();
@@ -198,7 +204,26 @@ async function loadIndex(i, autoplay = true, startAt = 0) {
   updateMediaSession();
   persist();
   emit('state');
+  fetchAhead();
 }
+
+// iCloud songs take a while to arrive, so get the next two while this one plays
+let aheadTimer = null;
+function fetchAhead() {
+  clearTimeout(aheadTimer);
+  aheadTimer = setTimeout(async () => {
+    const seq = loadSeq;
+    if (player.error || player.loading || !holdsCurrent() || player.repeat === 'one') return;
+    for (const id of player.queue.slice(player.index + 1, player.index + 3)) {
+      const t = lib.tracks.get(id);
+      if (!t || !isCloudTrack(t)) continue;
+      await getTrackFile(t).catch(() => {}); // it is tried again, with a message, when its turn comes
+      if (seq !== loadSeq) return;
+    }
+  }, 1000);
+}
+player.on((type) => { if (type === 'queue') fetchAhead(); });
+lib.on((type) => { if (type === 'tags' || type === 'art') { updateMediaSession(); applyDsp(); } });
 
 function nextIndex(manual) {
   if (player.repeat === 'one' && !manual) return player.index;
@@ -220,7 +245,7 @@ function bindEvents(e, slot) {
   e.addEventListener('play', () => { if (slot === cur) { player.playing = true; emit('state'); setPlaybackState(); } });
   e.addEventListener('pause', () => { if (slot === cur) { player.playing = false; emit('state'); setPlaybackState(); persist(); } });
   e.addEventListener('timeupdate', () => {
-    if (slot !== cur) return;
+    if (slot !== cur || !holdsCurrent()) return;
     emit('time');
     const t = player.current;
     if (!t) return;
@@ -302,7 +327,8 @@ export async function toggle() {
     return;
   }
   const e = els[cur];
-  if (!e.src) return loadIndex(player.index, true, restorePos);
+  if (player.loading && !holdsCurrent()) return; // it starts by itself once the file is here
+  if (!holdsCurrent()) return loadIndex(player.index, true, restorePos);
   if (e.paused) { if (ctx?.state === 'suspended') await ctx.resume(); e.play().catch((err) => { player.error = err.message; emit('state'); }); }
   else e.pause();
 }
@@ -314,7 +340,7 @@ export function prev() {
 }
 export function seek(sec) {
   const e = els[cur], to = Math.max(0, Math.min(sec, player.duration || sec));
-  if (e.src) e.currentTime = to; else restorePos = to; // nothing loaded yet after a restart
+  if (holdsCurrent()) e.currentTime = to; else restorePos = to; // nothing loaded yet after a restart
   emit('time');
 }
 export function jumpTo(i) { loadIndex(i, true); }
