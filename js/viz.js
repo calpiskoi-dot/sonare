@@ -150,4 +150,6 @@ export async function paintBackdrop(canvas, url, { blur = 80, over = Math.max(in
     px[i + 3] = 255;
   }
   c.putImageData(data, 0, 0);
+  const at = ((S - 12) * S + S / 2) * 4; // the bottom edge, for the strip below the page on some iPhones
+  return [px[at], px[at + 1], px[at + 2]];
 }

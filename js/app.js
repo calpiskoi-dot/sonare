@@ -1125,7 +1125,7 @@ function renderNP(force = false) {
         ${t ? `<button class="iconbtn fav-btn" id="npFav" data-act="fav-track" data-id="${esc(t.id)}" aria-label="즐겨찾기">${icon('heart')}</button>` : ''}
       </div></div>`;
   bindSeek($('#npBar'));
-  if (t) coverUrl(t.albumKey).then((u) => { if (u && player.current === t && npOpen) { $('#npCover').innerHTML = `<img src="${esc(u)}" alt="">`; if (!t.yt) paintBackdrop($('#npBg'), u); } });
+  if (t) coverUrl(t.albumKey).then((u) => { if (u && player.current === t && npOpen) { $('#npCover').innerHTML = `<img src="${esc(u)}" alt="">`; if (!t.yt) paintBackdrop($('#npBg'), u).then((c) => c && document.documentElement.style.setProperty('--strip', `rgb(${c.map((v) => Math.round(v * 0.75))})`)); } });
   if (panel) renderPanel(npTab, $('#npPanel'), t, { live: true, time: () => player.time, seek });
   hydrate(np);
   patchNP();
@@ -1513,6 +1513,21 @@ async function keepUpdated() {
   document.addEventListener('visibilitychange', apply);
   const reg = await sw.register('sw.js');
   document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+}
+
+// iOS often gives an app on the Home Screen a page that is shorter than the screen by the height of the status bar
+// (WebKit bug 313800), and still reports the space for the home indicator. That strip already keeps the indicator
+// clear, so the space must not be added again: the tab bar would float far above the bottom.
+function fitScreen() {
+  const full = innerWidth > innerHeight ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height);
+  const missing = full - innerHeight, short = missing > 20 && missing < 120; // more than that is the keyboard
+  document.documentElement.classList.toggle('short', short);
+  document.documentElement.style.setProperty('--sa-bottom', short ? `max(0px, env(safe-area-inset-bottom, 0px) - ${missing}px)` : '');
+}
+if (isIOS && navigator.standalone) {
+  fitScreen();
+  for (const type of ['resize', 'orientationchange', 'pageshow']) addEventListener(type, fitScreen);
+  document.addEventListener('visibilitychange', fitScreen);
 }
 
 // ---------- boot ----------
