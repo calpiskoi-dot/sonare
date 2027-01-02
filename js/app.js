@@ -12,13 +12,15 @@ import { renderPanel, updateLive, TABS, lyricsSettings } from './insights.js';
 import { openPractice, practicePage } from './practice.js';
 import { loadPracticeLog, clearLog } from './practice-log.js';
 import { downloadBackup, restoreBackup } from './backup.js';
-import { yt, trackOf, coverUrl, loadYouTube, wipe as wipeYouTube } from './youtube.js';
+import { yt, trackOf, coverUrl, smallCoverUrl, loadYouTube, wipe as wipeYouTube } from './youtube.js';
 import { ytMedia } from './youtube-player.js';
 import { searchSection, hasResults, playlistCards, playlistCount, listInfo, settingsSection, watchUrl, listUrl, preload, submitForm, find, ytActions, reloadList, refreshSongs } from './youtube-page.js';
 import { mountViz, kickViz, stopViz, paintBackdrop } from './viz.js';
 
 // ---------- helpers ----------
 const canPickCloud = canPickDirectory && !isIOS && /Mac/.test(navigator.platform);
+// Phones, upright and on their side. The same condition is in app.css.
+const phone = matchMedia('(max-width: 820px), (max-height: 500px) and (pointer: coarse)');
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -78,8 +80,8 @@ const io = new IntersectionObserver((entries) => {
 async function loadCover(el) {
   const key = el.dataset.art;
   if (!key || el.querySelector('img')) return;
-  const url = await coverUrl(key);
-  if (!url) return;
+  const url = await (el.matches('.hero-inner > .cover') ? coverUrl : smallCoverUrl)(key);
+  if (!url || el.querySelector('img')) return;
   const img = new Image();
   img.decoding = 'async';
   img.alt = '';
@@ -102,13 +104,23 @@ function keepFocus(root, draw) {
 
 // ---------- menus / popovers / modal / toast ----------
 let openPop = null;
-function closePop() { openPop?.remove(); openPop = null; }
+function closePop() { openPop?.remove(); openPop = null; $('.pop-scrim')?.remove(); }
 function showPop(html, anchor, cls = '') {
   const r = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
   closePop();
   const el = document.createElement('div');
   el.className = 'popover ' + cls;
   el.innerHTML = html;
+  // on a phone it comes up from the bottom, within reach of the thumb (not over a YouTube video, which nothing may cover)
+  if (phone.matches && !videoShown()) {
+    const scrim = document.createElement('div');
+    scrim.className = 'pop-scrim';
+    scrim.onclick = closePop; // on click, not on touch: the tap must not reach what is underneath
+    el.classList.add('sheet');
+    document.body.append(scrim, el);
+    dragAway(el, { from: () => el.scrollTop <= 0, away: closePop });
+    return openPop = el;
+  }
   document.body.appendChild(el);
   const w = el.offsetWidth, h = el.offsetHeight;
   let x = Math.min(r.left, innerWidth - w - 10);
@@ -125,8 +137,8 @@ function showPop(html, anchor, cls = '') {
   openPop = el;
   return el;
 }
-function menu(anchor, items) {
-  const html = items.map((it, i) => {
+function menu(anchor, items, title = '') {
+  const html = (title ? `<div class="sheet-title">${esc(title)}</div>` : '') + items.map((it, i) => {
     if (it === '-') return '<div class="menu-sep"></div>';
     if (it.header) return `<div class="menu-label">${esc(it.header)}</div>`;
     return `<button class="menu-item" data-mi="${i}">${it.icon ? icon(it.icon) : ''}<span>${esc(it.label)}</span></button>`;
@@ -140,7 +152,39 @@ function menu(anchor, items) {
     it.fn?.(b);
   });
 }
-document.addEventListener('pointerdown', (e) => { if (openPop && !openPop.contains(e.target) && !e.target.closest('[data-keep-pop]')) closePop(); }, true);
+document.addEventListener('pointerdown', (e) => { if (openPop && !openPop.contains(e.target) && !e.target.closest('[data-keep-pop], .pop-scrim')) closePop(); }, true);
+
+// Swiping down follows the finger and puts a sheet or the now playing screen away; sideways is up to the caller
+function dragAway(el, { from = () => true, away, across, side }) {
+  let x = 0, y = 0, at = 0, dir = '', moved = 0;
+  const reset = () => { el.style.transition = el.style.transform = ''; if (side?.()) side().style.transform = ''; dir = ''; };
+  el.addEventListener('touchstart', (e) => {
+    dir = e.touches.length === 1 && from(e) ? '?' : '';
+    ({ clientX: x, clientY: y } = e.touches[0]);
+    at = e.timeStamp; moved = 0;
+  }, { passive: true });
+  el.addEventListener('touchmove', (e) => {
+    if (!dir) return;
+    const dx = e.touches[0].clientX - x, dy = e.touches[0].clientY - y;
+    if (dir === '?') {
+      if (Math.hypot(dx, dy) < 8) return;
+      dir = dy > Math.abs(dx) ? 'down' : across && Math.abs(dx) > Math.abs(dy) && side()?.contains(e.target) ? 'side' : '';
+      if (!dir) return;
+      el.style.transition = 'none';
+    }
+    if (e.cancelable) e.preventDefault();
+    moved = dir === 'down' ? Math.max(0, dy) : dx;
+    if (dir === 'down') el.style.transform = `translateY(${moved}px)`;
+    else side().style.transform = `translateX(${moved * 0.6}px)`;
+  }, { passive: false });
+  el.addEventListener('touchend', (e) => {
+    const was = dir, speed = Math.abs(moved) / Math.max(1, e.timeStamp - at); // px per ms
+    reset();
+    if (was === 'down' && (moved > 110 || (moved > 30 && speed > 0.5))) away();
+    if (was === 'side' && (Math.abs(moved) > 80 || (Math.abs(moved) > 30 && speed > 0.5))) across(moved < 0 ? 1 : -1);
+  });
+  el.addEventListener('touchcancel', reset);
+}
 
 function toast(msg) {
   const t = $('#toast');
@@ -206,7 +250,7 @@ function albumMenu(anchor, key) {
     { icon: 'tag', label: '태그 편집…', fn: () => editTags(a.tracks, 'albumTags', '앨범 태그') },
     '-',
     { icon: 'artist', label: '아티스트로 이동', fn: () => go(`/artist/${enc(norm(splitArtists(a.albumArtist)[0] || a.albumArtist))}`) },
-  ]);
+  ], a.title);
 }
 function openOnYouTube(id) { pause(); window.open(watchUrl(trackOf(id)), '_blank', 'noopener'); }
 function youtubeItems(anchor, t) {
@@ -239,7 +283,7 @@ function trackMenu(anchor, id, pos = -1) {
       ...(pos < size - 1 ? [{ icon: 'down', label: '아래로 옮기기', fn: () => moveInPlaylist(pl, pos, pos + 1) }] : []),
       '-'] : []),
     ...(t.yt ? youtubeItems(anchor, t) : fileItems(anchor, t)),
-  ]);
+  ], t.title);
 }
 function fileItems(anchor, t) {
   const id = t.id;
@@ -531,16 +575,29 @@ function renderVList() {
   const ids = state.lists[box.dataset.vlist];
   const view = $('#view');
   const top = box.getBoundingClientRect().top - view.getBoundingClientRect().top;
-  const start = Math.max(0, Math.floor(-top / 52) - 10);
-  const end = Math.min(ids.length, start + Math.ceil(view.clientHeight / 52) + 20);
-  if (box._range === `${start}-${end}-${lib.version}-${player.current?.id}-${player.playing}`) return;
-  box._range = `${start}-${end}-${lib.version}-${player.current?.id}-${player.playing}`;
-  let html = '';
-  for (let i = start; i < end; i++) {
-    const t = lib.tracks.get(ids[i]);
-    if (t) html += trackRow(t, i, box.dataset.vlist, { cover: true, style: `top:${i * 52}px` });
+  // in steps of 8 rows, so that most scroll events change nothing
+  const first = Math.floor(-top / 52 / 8) * 8;
+  const start = Math.max(0, first - 8);
+  const end = Math.min(ids.length, first + Math.ceil(view.clientHeight / 52) + 24);
+  const look = `${lib.version}-${player.current?.id}-${player.playing}`, range = `${start}-${end}-${look}`;
+  if (box._range === range) return;
+  box._range = range;
+  const row = (i) => { const t = lib.tracks.get(ids[i]); return t ? trackRow(t, i, box.dataset.vlist, { cover: true, style: `top:${i * 52}px` }) : ''; };
+  if (box._look !== look || !box._rows) {
+    box._look = look;
+    let html = '';
+    for (let i = start; i < end; i++) html += row(i);
+    keepFocus(box, () => { box.innerHTML = html; });
+    box._rows = new Map([...box.children].map((el) => [+el.dataset.i, el]));
+  } else { // scrolling: keep the rows that stay, their covers are already there
+    for (const [i, el] of box._rows) if (i < start || i >= end) { el.remove(); box._rows.delete(i); }
+    let html = '';
+    for (let i = start; i < end; i++) if (!box._rows.has(i)) html += row(i);
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    for (const el of [...tpl.content.children]) { box._rows.set(+el.dataset.i, el); box.append(el); }
   }
-  keepFocus(box, () => { box.innerHTML = html; hydrate(box); });
+  hydrate(box);
 }
 
 function groupCards(items, href, emptyMsg) {
@@ -715,9 +772,9 @@ views.settings = () => {
       <b>iPhone</b>: Safari 공유 버튼 → ‘홈 화면에 추가’. 홈 화면에서 실행하면 전체 화면으로 열리고 잠금 화면에서 재생을 제어할 수 있습니다.</div></div></div>
     </div>
 
-    <div class="section-title">단축키</div>
+    <div class="keys-help"><div class="section-title">단축키</div>
     <div class="set-group"><div class="set-row"><div class="sr-desc" style="line-height:2.1">
-      <span class="kbd">Space</span> 재생/일시정지 · <span class="kbd">←</span> <span class="kbd">→</span> 10초 이동 · <span class="kbd">Shift</span>+<span class="kbd">←</span>/<span class="kbd">→</span> 이전/다음 곡 · <span class="kbd">↑</span> <span class="kbd">↓</span> 볼륨 · <span class="kbd">/</span> 검색 · <span class="kbd">F</span> 지금 재생 화면 · <span class="kbd">Q</span> 대기열 · <span class="kbd">L</span> 가사 · <span class="kbd">C</span> 코드 · <span class="kbd">P</span> 피아노 연습 · <span class="kbd">Esc</span> 닫기</div></div></div>
+      <span class="kbd">Space</span> 재생/일시정지 · <span class="kbd">←</span> <span class="kbd">→</span> 10초 이동 · <span class="kbd">Shift</span>+<span class="kbd">←</span>/<span class="kbd">→</span> 이전/다음 곡 · <span class="kbd">↑</span> <span class="kbd">↓</span> 볼륨 · <span class="kbd">/</span> 검색 · <span class="kbd">F</span> 지금 재생 화면 · <span class="kbd">Q</span> 대기열 · <span class="kbd">L</span> 가사 · <span class="kbd">C</span> 코드 · <span class="kbd">P</span> 피아노 연습 · <span class="kbd">Esc</span> 닫기</div></div></div></div>
 
     <div class="section-title">백업</div>
     <div class="set-group"><div class="set-row"><div class="sr-text"><div class="sr-title">내 기록 백업</div><div class="sr-desc">즐겨찾기, 태그, 플레이리스트, 재생 기록, 고친 코드, 연습 기록을 파일 하나로 저장합니다. 음악 파일은 들어가지 않습니다. 복원하면 지금 기록에 합쳐집니다.<br>${+localStorage.getItem('sonare.lastBackup') ? `마지막 백업: ${ago(+localStorage.getItem('sonare.lastBackup'))}` : '아직 백업하지 않았습니다.'}</div></div>
@@ -738,7 +795,7 @@ function parseHash() {
   const q = Object.fromEntries(new URLSearchParams(qs || ''));
   return { name: parts[0] || 'home', arg: parts[1] ? dec(parts.slice(1).join('/')) : null, q, path: h };
 }
-export function go(path) { if (location.hash.slice(1) !== path) location.hash = path; else render(); }
+export function go(path) { if (npOpen) { npOpen = false; renderNP(); } if (location.hash.slice(1) !== path) location.hash = path; else render(); }
 let currentPath = null;
 function render(keepScroll = false) {
   const r = parseHash();
@@ -748,9 +805,16 @@ function render(keepScroll = false) {
   const prevPath = currentPath;
   currentPath = r.path;
   const top = keepScroll ? view.scrollTop : state.scroll[r.path] || 0;
-  if (keepScroll) keepFocus(view, () => { view.innerHTML = fn(r.q, r.arg); hydrate(view); });
+  if (keepScroll) {
+    const sideways = () => $$('.focusbar, .row-scroll', view);
+    const was = sideways().map((el) => el.scrollLeft);
+    keepFocus(view, () => { view.innerHTML = fn(r.q, r.arg); hydrate(view); });
+    sideways().forEach((el, i) => { if (was[i]) el.scrollLeft = was[i]; });
+  }
   else { view.innerHTML = fn(r.q, r.arg); hydrate(view); }
   hydrateBgs(view);
+  rowArrows();
+  $('#topbar').classList.toggle('deep', !['home', 'albums', 'artists', 'search'].includes(r.name)); // phones show a back button here
   view.scrollTop = prevPath === r.path || keepScroll ? top : (navTypeBack ? top : 0);
   navTypeBack = false;
   renderVList();
@@ -758,6 +822,7 @@ function render(keepScroll = false) {
   const section = { album: 'albums', artist: 'artists', genre: 'genres', composer: 'composers', tag: 'tags', playlist: 'playlists', ytlist: 'playlists', youtube: 'playlists' }[r.name] || r.name;
   $$('.nav-item[data-href], #tabbar [data-href]').forEach((b) => b.classList.toggle('active', b.dataset.href === '/' + section));
   if (r.name === 'search' && $('#search').value !== (r.q.q || '')) $('#search').value = r.q.q || '';
+  if (r.name !== 'search' && document.activeElement !== $('#search')) $('#search').value = '';
   if (r.name === 'settings') updateStorage();
   preload(r);
   onScroll();
@@ -768,10 +833,30 @@ addEventListener('hashchange', () => { closePop(); closeSidebar(); render(); });
 
 async function hydrateBgs(root) {
   for (const el of root.querySelectorAll('[data-bg]')) {
-    const url = await coverUrl(el.dataset.bg);
-    if (url) el.style.backgroundImage = `url("${url}")`;
+    const key = el.dataset.bg, url = await smallCoverUrl(key);
+    if (!url || !el.isConnected) continue;
+    if (trackOf(key)?.yt) { el.classList.add('live'); el.style.backgroundImage = `url("${url}")`; continue; } // pixels of another site can't be read
+    // blurred once, instead of a CSS blur that is worked out again while scrolling
+    const c = document.createElement('canvas'), hero = el.classList.contains('hero-bg');
+    el.replaceChildren(c);
+    paintBackdrop(c, url, hero ? { blur: 60, over: el.clientWidth || 1000, saturate: 1.3, brightness: 1 } : { blur: 18, over: 260, brightness: 0.6 });
   }
 }
+// With a mouse there is no way to push a row of covers sideways, so give it arrows
+function rowArrows() {
+  for (const row of $$('#view .row-scroll')) {
+    const title = row.previousElementSibling;
+    if (!title?.matches('.section-title')) continue;
+    $('.row-nav', title)?.remove();
+    row.onscroll = null;
+    if (row.scrollWidth <= row.clientWidth + 4) continue;
+    title.insertAdjacentHTML('beforeend', `<span class="row-nav"><button class="iconbtn sm" data-act="row-nav" data-d="-1" aria-label="이전 항목">${icon('back')}</button><button class="iconbtn sm" data-act="row-nav" data-d="1" aria-label="다음 항목">${icon('forward')}</button></span>`);
+    const [a, b] = $$('.row-nav button', title);
+    (row.onscroll = () => { a.disabled = row.scrollLeft < 4; b.disabled = row.scrollLeft > row.scrollWidth - row.clientWidth - 4; })();
+  }
+}
+let arrowTimer = 0;
+addEventListener('resize', () => { clearTimeout(arrowTimer); arrowTimer = setTimeout(() => { rowArrows(); renderVList(); }, 150); });
 // Ask the browser not to clear the library when disk space runs low
 function protectStorage() { navigator.storage?.persist?.().catch(() => {}); }
 async function updateStorage() {
@@ -855,6 +940,7 @@ let lastShown = null;
 const nowLine = (t) => (t.yt ? byline(t) : esc([t.artist, t.album].filter(Boolean).join(' — ')));
 async function updateNowbar() {
   const t = player.current;
+  document.body.classList.toggle('idle', !t); // phones leave the empty bar out
   $('#playBtn').innerHTML = icon(player.playing ? 'pause' : 'play');
   $('#shuffleBtn').classList.toggle('on', player.shuffle);
   $('#repeatBtn').classList.toggle('on', player.repeat !== 'off');
@@ -891,7 +977,7 @@ function kickLive() {
   liveRaf = requestAnimationFrame(step);
 }
 function updateTime() {
-  const d = player.duration, c = player.time;
+  const d = player.duration, c = scrub == null ? player.time : scrub * d;
   const pct = d ? (c / d) * 100 : 0;
   $('#tCur').textContent = fmtTime(c);
   $('#tDur').textContent = fmtTime(d);
@@ -907,16 +993,22 @@ function updateTime() {
   }
 }
 
-// seek bars (pointer drag)
+// Seek bars: the time follows the finger and the song jumps once, on release. Seeking all the way along
+// the drag made the sound stutter.
+let scrub = null; // where the finger is, 0..1
 function bindSeek(bar) {
   const pos = (e) => { const r = bar.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); };
+  const end = () => { bar.onpointermove = bar.onpointerup = bar.onpointercancel = null; bar.classList.remove('drag'); scrub = null; };
   bar.addEventListener('pointerdown', (e) => {
-    if (!player.current) return;
+    if (!player.current || e.button) return;
+    const id = player.current.id;
     bar.setPointerCapture(e.pointerId);
-    const move = (ev) => seek(pos(ev) * player.duration);
+    bar.classList.add('drag');
+    const move = (ev) => { scrub = pos(ev); updateTime(); };
     move(e);
     bar.onpointermove = move;
-    bar.onpointerup = () => { bar.onpointermove = null; };
+    bar.onpointerup = (ev) => { const to = pos(ev); end(); if (player.current?.id === id) seek(to * player.duration); updateTime(); };
+    bar.onpointercancel = () => { end(); updateTime(); };
   });
 }
 
@@ -1010,6 +1102,7 @@ function renderNP(force = false) {
   const nxt = trackOf(player.queue[player.index + 1]);
   const sp = signalPath();
   const panel = t && npTab !== 'info';
+  scrub = null;
   np.innerHTML = `<div class="np-bg ${t?.yt ? 'tint' : ''}" ${t?.yt ? `style="--h:${[...t.videoId].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)}"` : ''}><canvas id="npBg"></canvas></div><canvas class="viz" id="viz"></canvas>
     <div class="np-top"><button class="iconbtn" data-act="close-np" aria-label="닫기">${icon('down')}</button><span style="flex:1"></span>
       <button class="iconbtn" data-act="queue" aria-label="대기열">${icon('queue')}</button>${t ? `<button class="iconbtn" data-act="track-menu" data-id="${esc(t.id)}" aria-label="더 보기">${icon('more')}</button>` : ''}</div>
@@ -1032,7 +1125,7 @@ function renderNP(force = false) {
         ${t ? `<button class="iconbtn fav-btn" id="npFav" data-act="fav-track" data-id="${esc(t.id)}" aria-label="즐겨찾기">${icon('heart')}</button>` : ''}
       </div></div>`;
   bindSeek($('#npBar'));
-  if (t) coverUrl(t.albumKey).then((u) => { if (u && player.current === t && npOpen) { $('#npCover').innerHTML = `<img src="${esc(u)}" alt="">`; if (!t.yt) paintBackdrop($('#npBg'), u); } });
+  if (t) coverUrl(t.albumKey).then((u) => { if (u && player.current === t && npOpen) { $('#npCover').innerHTML = `<img src="${esc(u)}" alt="">`; if (!t.yt) paintBackdrop($('#npBg'), u).then((c) => c && document.documentElement.style.setProperty('--strip', `rgb(${c.map((v) => Math.round(v * 0.75))})`)); } });
   if (panel) renderPanel(npTab, $('#npPanel'), t, { live: true, time: () => player.time, seek });
   hydrate(np);
   patchNP();
@@ -1169,7 +1262,11 @@ function needsFile() { if (player.current?.yt) toast('YouTube 곡에서는 코�
 
 // ---------- event delegation ----------
 const actions = {
-  nav: (el) => { go(el.dataset.href); },
+  nav: (el) => {
+    if (location.hash.slice(1) === el.dataset.href) { closeSidebar(); $('#view').scrollTo({ top: 0, behavior: 'smooth' }); } // already here: back to the top
+    else go(el.dataset.href);
+  },
+  'row-nav': (el) => { const row = el.closest('.section-title').nextElementSibling; row.scrollBy({ left: el.dataset.d * row.clientWidth * 0.85, behavior: 'smooth' }); },
   'nav-np': (el) => { npOpen = false; renderNP(); go(el.dataset.href); },
   'open-album': (el) => go(`/album/${enc(el.dataset.key)}`),
   'play-album': (el) => { const a = lib.albums.get(el.dataset.key); if (a) playTracks(a.tracks.map((t) => t.id), 0, { shuffle: false }); },
@@ -1215,7 +1312,7 @@ const actions = {
   repeat: () => { cycleRepeat(); toast({ off: '반복 끔', all: '전체 반복', one: '한 곡 반복' }[player.repeat]); },
   radio: () => { setRadio(!player.radio); toast(player.radio ? '라디오 켜짐: 대기열이 끝나면 비슷한 곡을 이어서 재생합니다' : '라디오 꺼짐'); },
   mute: () => toggleMute(),
-  queue: () => { queueOpen = !queueOpen; queueLimit = 100; if (queueOpen && npOpen && innerWidth > 820) { npOpen = false; renderNP(); } renderQueue(); },
+  queue: () => { queueOpen = !queueOpen; queueLimit = 100; if (queueOpen && npOpen && !phone.matches) { npOpen = false; renderNP(); } renderQueue(); },
   'q-jump': (el, e) => { if (!e.target.closest('[data-act="q-remove"]')) jumpTo(+el.dataset.i); },
   'q-remove': (el) => removeFromQueue(+el.dataset.i),
   'q-clear': () => clearQueue(),
@@ -1265,9 +1362,13 @@ const actions = {
   'radio-toggle': () => { setRadio(!player.radio); render(true); },
   'lyrics-online': () => { lyricsSettings.online = !lyricsSettings.online; render(true); },
   menu: () => { $('#sidebar').classList.add('open'); $('#scrim').classList.add('show'); },
-  back: () => history.back(),
+  back: () => {
+    const from = location.hash;
+    history.back();
+    setTimeout(() => { if (location.hash === from) go('/home'); }, 300); // opened right on this page: nothing to go back to
+  },
   forward: () => history.forward(),
-  'focus-search': () => { go('/search'); setTimeout(() => $('#search').focus(), 50); },
+  'focus-search': () => { if (parseHash().name !== 'search') go('/search'); $('#search').focus(); } // at once: iOS only opens the keyboard during the tap,
 };
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
@@ -1391,7 +1492,7 @@ player.on((type) => {
       if (on) num.querySelector('.eq-bars').classList.toggle('paused', !player.playing);
       if (!on && bars) { bars.remove(); num.insertAdjacentHTML('afterbegin', `<span class="n">${+r.dataset.i + 1}</span>`); }
     });
-    const box = $('[data-vlist]'); if (box) { box._range = ''; renderVList(); }
+    const box = $('[data-vlist]'); if (box) { box._range = box._look = ''; renderVList(); }
   }
   if (type === 'track' || type === 'queue' || type === 'state') renderQueue();
   if (npOpen && (type === 'track' || type === 'queue')) renderNP(type === 'track');
@@ -1414,16 +1515,33 @@ async function keepUpdated() {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
 }
 
+// iOS often gives an app on the Home Screen a page that is shorter than the screen by the height of the status bar
+// (WebKit bug 313800), and still reports the space for the home indicator. That strip already keeps the indicator
+// clear, so the space must not be added again: the tab bar would float far above the bottom.
+function fitScreen() {
+  const full = innerWidth > innerHeight ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height);
+  const missing = full - innerHeight, short = missing > 20 && missing < 120; // more than that is the keyboard
+  document.documentElement.classList.toggle('short', short);
+  document.documentElement.style.setProperty('--sa-bottom', short ? `max(0px, env(safe-area-inset-bottom, 0px) - ${missing}px)` : '');
+}
+if (isIOS && navigator.standalone) {
+  fitScreen();
+  for (const type of ['resize', 'orientationchange', 'pageshow']) addEventListener(type, fitScreen);
+  document.addEventListener('visibilitychange', fitScreen);
+}
+
 // ---------- boot ----------
 async function boot() {
   applyTheme();
+  // iOS zooms the page into a text field when it gets focus, unless this is set. Pinch zoom keeps working there
+  if (isIOS) $('meta[name=viewport]').content += ', maximum-scale=1';
   document.body.insertAdjacentHTML('beforeend', `
     <div id="app">
       <div id="scrim"></div>
       <aside id="sidebar"></aside>
       <div id="main">
         <header id="topbar">
-          <button class="iconbtn" id="menuBtn" data-act="menu" aria-label="메뉴">${icon('menu')}</button>
+          <button class="iconbtn" id="backBtn" data-act="back" aria-label="뒤로">${icon('back')}</button>
           <span id="histBtns"><button class="iconbtn" data-act="back" aria-label="뒤로">${icon('back')}</button><button class="iconbtn" data-act="forward" aria-label="앞으로">${icon('forward')}</button></span>
           <form class="search" id="searchForm" role="search"><label>${icon('search')}<input id="search" type="search" placeholder="내 음악과 YouTube 검색" aria-label="내 음악과 YouTube 검색" autocomplete="off" enterkeyhint="search"></label></form>
           <div class="topbar-right"><button class="iconbtn" data-act="nav" data-href="/settings" aria-label="설정">${icon('settings')}</button></div>
@@ -1450,6 +1568,11 @@ async function boot() {
   $('#view').addEventListener('scroll', onScroll, { passive: true });
   $('#search').addEventListener('input', onSearchInput);
   bindSeek($('[data-seek]'));
+  dragAway($('#nowplaying'), {
+    from: (e) => phone.matches && !videoShown() && !e.target.closest('.np-panel, .bar'),
+    away: () => { npOpen = false; renderNP(); },
+    side: () => $('#npCover'), across: (d) => (d > 0 ? next() : prev()),
+  });
   await loadYouTube();
   await Promise.all([loadLibrary(), loadPracticeLog()]);
   refreshSongs();

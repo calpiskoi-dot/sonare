@@ -178,7 +178,50 @@ export async function artUrl(albumKey) {
 }
 async function saveArt(albumKey, blob) {
   await db.put('art', blob, albumKey);
+  await db.del('art', THUMB + albumKey);
   artCache.delete(albumKey);
+  thumbCache.delete(albumKey);
+}
+
+// Covers in files are often 1500-3000 px. Decoding those for every card and row is what makes scrolling
+// stutter on a phone, so lists use a small copy, made the first time a cover is shown and kept.
+const THUMB = 'thumb:', THUMB_PX = 512;
+const thumbCache = new Map();
+let shrinking = Promise.resolve(); // one at a time: a full size cover takes tens of MB while it is decoded
+export function thumbUrl(albumKey) {
+  if (!albumKey) return Promise.resolve(null);
+  if (thumbCache.has(albumKey)) return thumbCache.get(albumKey);
+  const p = (async () => {
+    const small = await db.get('art', THUMB + albumKey);
+    if (small) return URL.createObjectURL(small);
+    const blob = await db.get('art', albumKey);
+    if (!blob) return null;
+    const made = await (shrinking = shrinking.then(() => shrink(blob)).catch(() => null));
+    if (!made) return artUrl(albumKey); // small enough already, or not something a canvas can read
+    if (thumbCache.get(albumKey) === p) db.put('art', made, THUMB + albumKey).catch(() => {}); // unless the cover changed meanwhile
+    return URL.createObjectURL(made);
+  })();
+  thumbCache.set(albumKey, p);
+  return p;
+}
+async function shrink(blob) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const k = THUMB_PX / Math.min(img.naturalWidth, img.naturalHeight);
+    if (k > 0.8) return null;
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * k);
+    c.height = Math.round(img.naturalHeight * k);
+    const g = c.getContext('2d');
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(img, 0, 0, c.width, c.height);
+    const out = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.85));
+    c.width = c.height = 0; // Safari holds on to canvas memory otherwise
+    return out;
+  } finally { URL.revokeObjectURL(url); }
 }
 
 // ---------- import ----------
@@ -434,6 +477,7 @@ export async function clearAll() {
   for (const s of ['tracks', 'art', 'blobs', 'roots', 'playlists', 'kv']) await db.clear(s);
   lib.tracks.clear(); lib.roots = []; lib.playlists = []; lib.artistFavs = new Set();
   artCache.clear();
+  thumbCache.clear();
   derive(); emit('import');
 }
 
