@@ -770,14 +770,20 @@ body.yt-on #modal .dialog { max-height: 100%; overflow-y: auto; }
 .trow.off { opacity: .45; }
 .trow.off .play-i { visibility: hidden; }
 .list-card .mosaic .ph .ico { width: 24px; height: 24px; }
+#ytSettings { scroll-margin-top: calc(var(--topbar-h) + var(--sa-top) + 16px); }
 .yt-link { text-decoration: underline; text-underline-offset: 3px; }
 .yt-error { color: var(--danger); margin: 10px 0; }
+.yt-share svg { display: block; width: min(260px, 100%); margin: 0 auto 16px; border-radius: 10px; }
+.yt-share p { line-height: 1.6; margin: 0; }
+@media (max-width: 820px) { body.yt-on .yt-share svg { width: 200px; } } /* so the buttons fit above the video */
 .yt-setup { padding: 16px 0; line-height: 1.65; border-bottom: 1px solid var(--line); }
+.yt-setup:last-child { border-bottom: 0; }
 .yt-setup p { color: var(--text-2); margin: 4px 0 14px; }
 .yt-setup ol { margin: 0 0 18px; padding-left: 20px; }
 .yt-setup li { margin-bottom: 8px; }
-.yt-client { display: flex; gap: 10px; }
-.yt-client input { flex: 1; min-width: 0; height: 38px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg-3); padding: 0 12px; outline: none; }
+.yt-setup .btn-row { margin-top: 4px; }
+.yt-client { display: flex; flex-wrap: wrap; gap: 10px; }
+.yt-client input { flex: 1 1 220px; min-width: 0; height: 38px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg-3); padding: 0 12px; outline: none; }
 .yt-client input:focus { border-color: var(--accent); }
 .yt-origin { display: flex; align-items: center; gap: 10px; margin: 8px 0 4px; }
 .yt-origin code { padding: 6px 12px; border-radius: 8px; background: var(--bg-3); overflow-wrap: anywhere; user-select: all; }

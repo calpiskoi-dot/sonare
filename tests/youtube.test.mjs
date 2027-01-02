@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseVideoLink, parseDuration, toVideo, prune, apiError, isClientId, songFromTitle, KEEP_MS } from '../js/youtube-core.js';
+import { createHash } from 'node:crypto';
+import { parseVideoLink, parseDuration, toVideo, prune, apiError, isClientId, handoverLink, readHandover, signInError, songFromTitle, KEEP_MS } from '../js/youtube-core.js';
+import { qrMatrix } from '../js/qr.js';
 
 test('finds the video in the links people paste', () => {
   const id = 'dQw4w9WgXcQ';
@@ -33,6 +35,35 @@ test('explains API errors and checks client ids', () => {
   assert.match(apiError(500, null).message, /500/);
   assert.ok(isClientId('123-abc_d.apps.googleusercontent.com'));
   assert.ok(!isClientId('GOCSPX-secret'));
+});
+
+test('hands a login to another device in a link', () => {
+  const login = { id: '123-abc_d.apps.googleusercontent.com', secret: 'GOCSPX-a_b-C', refresh: '1//0gAb-c_d/e+f&g=h', until: null };
+  const link = handoverLink('https://example.com/app/', login);
+  assert.equal(new URL(link).search, '?connect'); // the login itself stays out of what a server gets to see
+  assert.deepEqual(readHandover(` ${link}\n`), { kind: 'login', ...login });
+  assert.equal(readHandover(handoverLink('https://example.com/app/', { ...login, until: 5 })).until, 5);
+  for (const s of ['', 'hello', 'https://example.com/app/', 'https://example.com/app/?connect', 'https://example.com/app/?connect#c=1-a&s=x', 'https://example.com/app/?connect#s=x&r=y', link.replace('c=123-abc_d', 'c=evil.test%2F')]) assert.equal(readHandover(s), null, s);
+});
+
+test('recognises the answer from Google and explains errors', () => {
+  assert.deepEqual(readHandover('https://example.com/app/?state=S&code=4%2F0A&scope=x'), { kind: 'answer', state: 'S', code: '4/0A', error: null });
+  assert.deepEqual(readHandover('https://example.com/app/?error=access_denied&state=S#/x'), { kind: 'answer', state: 'S', code: null, error: 'access_denied' });
+  assert.equal(readHandover('https://example.com/app/?code=1'), null);
+  assert.match(signInError('invalid_grant'), /다시 로그인/);
+  assert.match(signInError('unauthorized_client'), /보안 비밀번호/);
+  assert.match(signInError(undefined), /알 수 없는/);
+});
+
+test('draws the same QR codes as other encoders', () => {
+  // from the Python package qrcode 8: level L, mask 0, byte mode
+  const text = `https://example.com/?connect#${'aZ9_-%2F'.repeat(40)}`;
+  for (const [length, size, hash] of [[40, 29, '2ea6cfdd7db03658'], [243, 57, 'c0b87bd671bfb854']]) {
+    const rows = qrMatrix(text.slice(0, length)).map((r) => r.join(''));
+    assert.equal(rows.length, size);
+    assert.equal(createHash('sha256').update(rows.join('\n')).digest('hex').slice(0, 16), hash);
+  }
+  assert.throws(() => qrMatrix('x'.repeat(859)));
 });
 
 test('reads artist and song only from titles that say them clearly', () => {

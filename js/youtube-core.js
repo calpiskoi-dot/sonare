@@ -26,7 +26,33 @@ export function parseDuration(s) {
   return m ? (+m[1] || 0) * 86400 + (+m[2] || 0) * 3600 + (+m[3] || 0) * 60 + (+m[4] || 0) : 0;
 }
 
+// ---------- sign-in ----------
+const CLIENT = '.apps.googleusercontent.com';
 export const isClientId = (s) => /^[\w-]+\.apps\.googleusercontent\.com$/.test(s);
+/** A link that signs in another device. The login sits behind the #, which browsers keep to themselves. */
+export function handoverLink(home, { id, secret, refresh, until }) {
+  return `${home}?connect#${new URLSearchParams({ c: id.slice(0, -CLIENT.length), s: secret, r: refresh, ...(until && { u: until }) })}`;
+}
+/** What an address brings along: Google's answer to a sign-in ('answer'), a login from another device ('login'), or null. */
+export function readHandover(text) {
+  let u;
+  try { u = new URL(text.trim()); } catch { return null; }
+  const q = u.searchParams;
+  if (q.get('state') && (q.get('code') || q.get('error'))) return { kind: 'answer', state: q.get('state'), code: q.get('code'), error: q.get('error') };
+  if (!q.has('connect')) return null;
+  const h = new URLSearchParams(u.hash.slice(1));
+  const login = { kind: 'login', id: (h.get('c') || '') + CLIENT, secret: h.get('s'), refresh: h.get('r'), until: +h.get('u') || null };
+  return isClientId(login.id) && login.secret && login.refresh ? login : null;
+}
+const SIGN_IN_ERRORS = {
+  access_denied: '로그인이 허용되지 않았어요',
+  invalid_client: '클라이언트 ID나 보안 비밀번호가 맞지 않아요. 등록 정보를 다시 넣어 주세요',
+  invalid_grant: 'YouTube 로그인이 끝났어요. 다시 로그인해 주세요',
+  popup_failed_to_open: '로그인 창이 막혔어요. 이 사이트의 팝업을 허용해 주세요',
+  popup_closed: '로그인 창이 닫혔어요',
+};
+SIGN_IN_ERRORS.unauthorized_client = SIGN_IN_ERRORS.deleted_client = SIGN_IN_ERRORS.invalid_client;
+export const signInError = (code) => SIGN_IN_ERRORS[code] || `로그인하지 못했어요 (${code || '알 수 없는 오류'})`;
 
 const thumbOf = (t) => (t?.medium || t?.high || t?.default)?.url || '';
 
