@@ -28,7 +28,8 @@ npx serve .          # 또는 python3 -m http.server 8080
 | `js/practice-log.js`, `js/chord-edit.js` | 연습 기록, 잘못 분석된 코드 고치기 |
 | `js/records.js`, `js/backup.js` | 파일을 옮겨도 즐겨찾기·재생 기록 유지, 백업 파일 저장과 복원 |
 | `js/midi.js`, `js/piano.js`, `samples/piano/` | MIDI 피아노 입력(Web MIDI), 내장 피아노 소리. 샘플은 Salamander Grand Piano V3 (Alexander Holm, CC BY 3.0) |
-| `js/youtube.js`, `js/youtube-core.js` | YouTube 로그인(Google Identity Services), 재생목록·좋아요·검색(YouTube Data API v3) |
+| `js/youtube.js`, `js/youtube-core.js` | YouTube 재생목록·좋아요·검색(YouTube Data API v3) |
+| `js/youtube-auth.js`, `js/qr.js` | Google 로그인과 자동 갱신, 다른 기기로 로그인을 옮기는 링크와 QR 코드 |
 | `js/youtube-player.js`, `js/youtube-page.js` | 공식 YouTube 플레이어 연결, 검색·플레이리스트·설정에 들어가는 YouTube 부분 |
 | `js/demo.js` | 데모 라이브러리(생성한 커버와 합성 오디오) |
 | `sw.js`, `manifest.webmanifest` | 오프라인 캐시와 앱 설치 정보 |
@@ -47,7 +48,8 @@ node --test tests/*.mjs
 - iPhone에서는 DSP 엔진(EQ)을 기본으로 꺼 둡니다. 켜면 화면이 잠겼을 때 재생이 멈출 수 있습니다.
 - 피아노 연습의 MIDI 연결은 Chrome·Edge(Windows, macOS)에서 동작합니다. Safari와 iPhone은 Web MIDI를 지원하지 않아 화면 건반만 쓸 수 있습니다.
 - Kontakt로 소리를 내려면 연습 화면의 ‘건반 소리’를 Kontakt로 바꾸고 Kontakt에서 같은 피아노를 MIDI 입력으로 고릅니다. 두 앱이 피아노를 함께 쓰지 못하면 가상 MIDI 포트(macOS IAC, Windows loopMIDI 등)를 ‘신호 전달’로 고릅니다.
-- YouTube 로그인에는 Google Cloud에서 만든 OAuth 클라이언트 ID가 필요하며, 설정의 YouTube에서 기기마다 한 번 입력합니다. YouTube 정책상 API 자격 증명을 공개 저장소에 넣을 수 없으니 코드에 적지 마세요.
-- YouTube 곡은 공식 플레이어로 재생하며 정책에 따라 영상이 항상 화면에 보입니다. 소리를 앱이 받을 수 없어 EQ, 코드 분석, 피아노 연습은 적용되지 않습니다. 광고 여부는 브라우저의 youtube.com 로그인(Premium)을 따릅니다.
+- YouTube 로그인에는 Google Cloud에서 만든 OAuth 클라이언트 ID와 보안 비밀번호가 필요하며, 설정의 YouTube에서 한 번 입력합니다. 다른 기기는 QR 코드나 링크로 이어받습니다. YouTube 정책상 API 자격 증명을 공개 저장소에 넣을 수 없으니 코드에 적지 마세요.
+- 로그인은 기기에 저장한 갱신 토큰(읽기 전용 권한)으로 서버 없이 유지합니다. Google 앱을 ‘개인용(Personal)’으로 만들면 만료가 없고, ‘외부’ 앱의 테스트 상태에서는 7일마다 끝납니다. 6개월 동안 쓰지 않거나 권한을 거두면 다시 로그인해야 합니다.
+- YouTube 곡은 공식 플레이어로 재생하며 정책에 따라 영상이 항상 화면에 보입니다. 소리를 앱이 받을 수 없어 EQ, 코드 분석, 피아노 연습은 적용되지 않습니다. 광고 여부는 브라우저의 youtube.com 로그인(Premium)을 따릅니다. Safari와 iPhone 홈 화면 앱은 앱 안의 YouTube에 로그인 쿠키를 보내지 않아 Premium이어도 광고가 나올 수 있습니다.
 - ALAC은 Safari에서만, Opus/Vorbis는 Chrome·Edge·최신 Safari에서 재생됩니다.
 - 네이티브 앱(exe/dmg/App Store)이 필요하면 같은 코드를 Tauri로 감쌀 수 있습니다.

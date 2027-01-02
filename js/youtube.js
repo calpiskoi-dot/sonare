@@ -1,11 +1,9 @@
-// YouTube account: Google sign-in, playlists, liked videos, search. Playback is in youtube-player.js.
-// Everything goes straight from this browser to Google. The OAuth client id is typed in by the user and stays on
-// this device: YouTube's rules don't allow API credentials in a public repository.
+// YouTube account: playlists, liked videos, search. Signing in is in youtube-auth.js, playback in youtube-player.js.
 import { db } from './db.js';
 import { lib, artUrl, thumbUrl, setDescriber, songsChanged } from './library.js';
-import { isYouTubeId, YT_PREFIX, LIKED, toVideo, toPlaylist, prune, apiError, isClientId } from './youtube-core.js';
+import { isYouTubeId, YT_PREFIX, LIKED, toVideo, toPlaylist, prune, apiError } from './youtube-core.js';
+import { connected, hasToken, freshToken, dropToken, endLogin } from './youtube-auth.js';
 
-const SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
 const API = 'https://www.googleapis.com/youtube/v3/';
 const MAX_ITEMS = 1000;
 
@@ -19,8 +17,7 @@ export const yt = {
   videos: {},       // video id -> record from toVideo
   changed: emit,
   on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-  get clientId() { return localStorage.getItem('sonare.yt.client') || ''; },
-  get connected() { return !!localStorage.getItem('sonare.yt.on'); },
+  get connected() { return connected(); },
 };
 
 // ---------- tracks ----------
@@ -69,63 +66,16 @@ export async function loadYouTube() {
   await save();
 }
 
-// ---------- sign in ----------
-let gis = null;
-/** Loads Google's sign-in script. Call it early: the sign-in window has to open right after a click. */
-export function prepareSignIn() {
-  return gis ||= new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = 'https://accounts.google.com/gsi/client';
-    s.onload = () => resolve(window.google.accounts.oauth2);
-    s.onerror = () => { gis = null; s.remove(); reject(new Error('Google 로그인에 연결하지 못했어요. 인터넷 연결을 확인해 주세요')); };
-    document.head.append(s);
-  });
-}
-const readToken = () => { try { const t = JSON.parse(localStorage.getItem('sonare.yt.token')); return t?.until > Date.now() ? t.value : null; } catch { return null; } };
-export const hasToken = () => !!readToken();
-
-const SIGN_IN_ERRORS = {
-  popup_failed_to_open: '로그인 창이 막혔어요. 이 사이트의 팝업을 허용해 주세요',
-  popup_closed: '로그인 창이 닫혔어요',
-  access_denied: '로그인이 허용되지 않았어요',
-};
-async function requestToken(prompt) {
-  const oauth = await prepareSignIn();
-  const res = await new Promise((resolve, reject) => {
-    const fail = (e) => reject(new Error(SIGN_IN_ERRORS[e.type || e.error] || `로그인하지 못했어요 (${e.type || e.error || '알 수 없는 오류'})`));
-    oauth.initTokenClient({ client_id: yt.clientId, scope: SCOPE, prompt, callback: (r) => (r.error ? fail(r) : resolve(r)), error_callback: fail }).requestAccessToken();
-  });
-  if (!oauth.hasGrantedAllScopes(res, SCOPE)) throw new Error('YouTube 보기 권한을 허용해야 재생목록을 불러올 수 있어요');
-  // a minute early, so a request never leaves with a token that is about to end
-  localStorage.setItem('sonare.yt.token', JSON.stringify({ value: res.access_token, until: Date.now() + (res.expires_in - 60) * 1000 }));
-  setTimeout(() => refreshSaved().catch((e) => console.warn(e)));
-  return res.access_token;
-}
-let renewing = null;
-// Google's sign-in for web pages lasts an hour. Asking again opens a window that closes by itself, so only do it after a click.
-const freshToken = () => readToken() || (renewing ||= requestToken('').finally(() => { renewing = null; }));
-
-export function setClientId(id) {
-  if (!isClientId(id)) throw new Error('클라이언트 ID는 .apps.googleusercontent.com으로 끝나요');
-  localStorage.setItem('sonare.yt.client', id);
-  emit();
-}
-export async function signIn() {
-  await requestToken('select_account');
-  Object.assign(yt, { account: null, playlists: null, lists: {} }); // it may be another account now
-  localStorage.setItem('sonare.yt.on', '1');
-  await refreshAccount();
-}
+// ---------- the account ----------
+/** Forgets what was read from the last account. It may be another one now. */
+export function resetAccount() { Object.assign(yt, { account: null, playlists: null, lists: {} }); searches.clear(); emit(); }
+/** Signs out on this device. Songs kept in Sonare keep their titles. */
 export async function signOut() {
-  const token = readToken();
-  localStorage.removeItem('sonare.yt.token');
-  localStorage.removeItem('sonare.yt.on');
+  endLogin();
   const keep = savedIds();
-  Object.assign(yt, { account: null, playlists: null, lists: {}, videos: Object.fromEntries(Object.entries(yt.videos).filter(([id]) => keep.has(YT_PREFIX + id))) });
-  searches.clear();
+  yt.videos = Object.fromEntries(Object.entries(yt.videos).filter(([id]) => keep.has(YT_PREFIX + id)));
+  resetAccount();
   await save();
-  emit();
-  if (token) (await prepareSignIn()).revoke(token, () => {});
 }
 /** Forgets everything read from YouTube. */
 export async function wipe() {
@@ -134,13 +84,17 @@ export async function wipe() {
 }
 
 // ---------- API ----------
-async function api(path, params) {
-  const token = await freshToken();
-  let r;
+async function api(path, params, again = true) {
+  let token, r;
+  try { token = await freshToken(); } catch (e) { if (e.ended) await signOut(); throw e; }
   try { r = await fetch(`${API}${path}?${new URLSearchParams(params)}`, { headers: { Authorization: `Bearer ${token}` } }); }
   catch { throw new Error('YouTube에 연결하지 못했어요. 인터넷 연결을 확인해 주세요'); }
   if (r.ok) return r.json();
-  if (r.status === 401) { localStorage.removeItem('sonare.yt.token'); throw new Error('로그인이 끝났어요. 다시 시도해 주세요'); }
+  if (r.status === 401) {
+    dropToken();
+    if (again && hasToken()) return api(path, params, false);
+    throw new Error('로그인이 끝났어요. 다시 시도해 주세요');
+  }
   const { reason, message } = apiError(r.status, await r.json().catch(() => null));
   throw Object.assign(new Error(message), { reason });
 }

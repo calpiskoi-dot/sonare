@@ -14,7 +14,7 @@ import { loadPracticeLog, clearLog } from './practice-log.js';
 import { downloadBackup, restoreBackup } from './backup.js';
 import { yt, trackOf, coverUrl, smallCoverUrl, loadYouTube, wipe as wipeYouTube } from './youtube.js';
 import { ytMedia } from './youtube-player.js';
-import { searchSection, hasResults, playlistCards, playlistCount, listInfo, settingsSection, watchUrl, listUrl, preload, submitClient, find, ytActions, reloadList, refreshSongs } from './youtube-page.js';
+import { searchSection, hasResults, playlistCards, playlistCount, listInfo, settingsSection, watchUrl, listUrl, preload, submitForm, find, ytActions, reloadList, refreshSongs } from './youtube-page.js';
 import { mountViz, kickViz, stopViz, paintBackdrop } from './viz.js';
 
 // ---------- helpers ----------
@@ -1254,7 +1254,7 @@ yt.on(() => {
   if (player.queue.some((id) => trackOf(id)?.yt)) { updateNowbar(); renderQueue(); renderNP(); }
 });
 document.addEventListener('submit', (e) => {
-  if (e.target.matches('[data-yt-form]')) { e.preventDefault(); submitClient(e.target); }
+  if (e.target.matches('[data-yt-form]')) { e.preventDefault(); submitForm(e.target); }
   if (e.target.id === 'searchForm') { e.preventDefault(); submitSearch(); } // not keydown: Enter also finishes a Hangul syllable
 });
 // these need the song's own sound, which YouTube's player doesn't hand over
